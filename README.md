@@ -53,7 +53,7 @@ O executável publicado nesta entrega requer o .NET 8 Desktop Runtime instalado;
 
 ## Atualizações e publicações no GitHub
 
-O atualizador consulta a versão estável mais recente em `OPresenTinho/NeuraPlay` uma vez por dia. Quando encontra uma versão mais nova, mostra um aviso; se o usuário aceitar, baixa o instalador por HTTPS, verifica o tamanho e o SHA-256 informado pelo GitHub, fecha o Neura Play, atualiza os arquivos do programa e o reabre. Os dados do navegador ficam em `%LOCALAPPDATA%\NeuraPlay`, fora da pasta que é substituída.
+O atualizador consulta a versão estável mais recente em `OPresenTinho/NeuraPlay` uma vez por dia. Quando encontra uma versão mais nova, mostra um aviso; se o usuário aceitar, baixa o instalador por HTTPS, confere o tamanho e valida o SHA-256 quando o GitHub o disponibiliza, fecha o Neura Play, atualiza os arquivos do programa e o reabre. Os dados do navegador ficam em `%LOCALAPPDATA%\NeuraPlay`, fora da pasta que é substituída.
 
 A verificação automática vale para instalações feitas pelo instalador e registradas no Windows. A versão 1.0.3 é a primeira com esse atualizador; quem usa versões anteriores precisa instalar 1.0.3 uma vez manualmente. Depois disso, o próprio app oferece as versões futuras. O usuário sempre confirma a instalação no aviso.
 
