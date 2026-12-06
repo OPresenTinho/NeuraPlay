@@ -33,7 +33,16 @@ jobs:
         run: Compress-Archive -Path .\artifacts\app\* -DestinationPath .\artifacts\NeuraPlay-payload.zip -CompressionLevel Optimal
       - name: Build installer
         shell: pwsh
-        run: dotnet publish .\installer\NeuraPlay.Setup.csproj -c Release -r win-x64 --self-contained false -p:Version=${{ steps.version.outputs.value }} "-p:NeuraPayloadZip=$env:GITHUB_WORKSPACE\artifacts\NeuraPlay-payload.zip"
+        run: dotnet publish .\installer\NeuraPlay.Setup.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:Version=${{ steps.version.outputs.value }} "-p:NeuraPayloadZip=$env:GITHUB_WORKSPACE\artifacts\NeuraPlay-payload.zip"
+      - name: Smoke test packaged installer
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path .\installer\bin\Release\net8.0-windows\win-x64\publish\NeuraPlay-Setup.exe).Path
+          $destination = Join-Path $env:RUNNER_TEMP 'NeuraPlay-install-smoke'
+          $process = Start-Process -FilePath $setup -ArgumentList @('--smoke-test', $destination) -NoNewWindow -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer smoke test failed with exit code $($process.ExitCode)." }
+          $actualVersion = [System.Reflection.AssemblyName]::GetAssemblyName((Join-Path $destination 'NeuraPlay.dll')).Version.ToString(3)
+          if ($actualVersion -ne '${{ steps.version.outputs.value }}') { throw "Installer payload version $actualVersion does not match the release." }
       - name: Rename release installer
         shell: pwsh
         run: Copy-Item .\installer\bin\Release\net8.0-windows\win-x64\publish\NeuraPlay-Setup.exe ".\artifacts\NeuraPlay-Setup-$($env:GITHUB_REF_NAME).exe"
