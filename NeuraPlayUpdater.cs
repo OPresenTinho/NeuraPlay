@@ -14,7 +14,9 @@ internal sealed record NeuraPlayRelease(Version Version, Uri InstallerUri, long 
 
 internal static class NeuraPlayUpdater
 {
-    private const string LatestReleaseUrl = "https://api.github.com/repos/OPresenTinho/NeuraPlay/releases/latest";
+    // GitHub's public REST API rate limit can prevent automatic update checks on shared networks.
+    // The stable-release download route resolves directly to an asset without using that API.
+    private const string LatestReleaseUrl = "https://github.com/OPresenTinho/NeuraPlay/releases/latest/download/NeuraPlay-update.json";
     private static readonly HttpClient Client = CreateClient();
 
     public static Version CurrentVersion => typeof(MainWindow).Assembly.GetName().Version ?? new Version(1, 0, 0);
@@ -58,32 +60,28 @@ internal static class NeuraPlayUpdater
         await using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
         using var document = await JsonDocument.ParseAsync(stream).ConfigureAwait(false);
         var root = document.RootElement;
-        if (root.TryGetProperty("draft", out var draft) && draft.GetBoolean()) return null;
-        if (root.TryGetProperty("prerelease", out var prerelease) && prerelease.GetBoolean()) return null;
-        if (!root.TryGetProperty("tag_name", out var tagElement)) return null;
-
-        var tag = tagElement.GetString()?.Trim();
-        if (string.IsNullOrWhiteSpace(tag)) return null;
-        var versionText = tag.StartsWith('v') || tag.StartsWith('V') ? tag[1..] : tag;
+        if (!root.TryGetProperty("version", out var versionElement)) return null;
+        var versionText = versionElement.GetString()?.Trim();
         if (!Version.TryParse(versionText, out var version) || version <= CurrentVersion) return null;
 
         var expectedAsset = $"NeuraPlay-Setup-v{version}.exe";
-        if (!root.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return null;
-        foreach (var asset in assets.EnumerateArray())
+        if (!root.TryGetProperty("installer", out var installerElement) || !string.Equals(installerElement.GetString(), expectedAsset, StringComparison.Ordinal)) return null;
+        if (!root.TryGetProperty("downloadUrl", out var downloadElement) || !Uri.TryCreate(downloadElement.GetString(), UriKind.Absolute, out var uri)) return null;
+        var expectedPath = $"/OPresenTinho/NeuraPlay/releases/download/v{version}/{expectedAsset}";
+        if (uri.Scheme != Uri.UriSchemeHttps || !string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) || !string.Equals(uri.AbsolutePath, expectedPath, StringComparison.Ordinal))
+            return null;
+
+        if (!root.TryGetProperty("size", out var sizeElement) || !sizeElement.TryGetInt64(out var size) || size < 100_000) return null;
+        if (!root.TryGetProperty("sha256", out var digestElement)) return null;
+        var digest = digestElement.GetString();
+        if (digest is null || digest.Length != 64) return null;
+        try
         {
-            if (!asset.TryGetProperty("name", out var name) || !string.Equals(name.GetString(), expectedAsset, StringComparison.Ordinal)) continue;
-            if (!asset.TryGetProperty("browser_download_url", out var download) || !Uri.TryCreate(download.GetString(), UriKind.Absolute, out var uri)) return null;
-            if (uri.Scheme != Uri.UriSchemeHttps || !string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) && !string.Equals(uri.Host, "objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase) && !string.Equals(uri.Host, "release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
-                return null;
-            var size = asset.TryGetProperty("size", out var sizeElement) && sizeElement.TryGetInt64(out var parsedSize) ? parsedSize : 0;
-            var digest = asset.TryGetProperty("digest", out var digestElement) ? digestElement.GetString() : null;
-            if (digest?.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) == true)
-                digest = digest[7..];
-            else
-                digest = null;
-            return new NeuraPlayRelease(version, uri, size, digest);
+            if (Convert.FromHexString(digest).Length != 32) return null;
         }
-        return null;
+        catch (FormatException) { return null; }
+
+        return new NeuraPlayRelease(version, uri, size, digest);
     }
 
     public static string? GetInstalledDirectory()

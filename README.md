@@ -53,11 +53,11 @@ O executável publicado nesta entrega requer o .NET 8 Desktop Runtime instalado;
 
 ## Atualizações e publicações no GitHub
 
-O atualizador consulta a versão estável mais recente em `OPresenTinho/NeuraPlay` uma vez por dia. Quando encontra uma versão mais nova, mostra um aviso; se o usuário aceitar, baixa o instalador por HTTPS, confere o tamanho e valida o SHA-256 quando o GitHub o disponibiliza, fecha o Neura Play, atualiza os arquivos do programa e o reabre. Os dados do navegador ficam em `%LOCALAPPDATA%\NeuraPlay`, fora da pasta que é substituída.
+O atualizador consulta uma vez por dia o manifesto `NeuraPlay-update.json` da release estável em `OPresenTinho/NeuraPlay`. Essa consulta usa o download público do GitHub, sem a API REST sujeita ao limite compartilhado. Quando encontra uma versão mais nova, mostra um aviso; se o usuário aceitar, baixa o instalador por HTTPS, confere o tamanho e o SHA-256, fecha o Neura Play, atualiza os arquivos do programa e o reabre. Os dados do navegador ficam em `%LOCALAPPDATA%\NeuraPlay`, fora da pasta que é substituída.
 
-A verificação automática vale para instalações feitas pelo instalador e registradas no Windows. A versão 1.0.3 é a primeira com esse atualizador; quem usa versões anteriores precisa instalar 1.0.3 uma vez manualmente. Depois disso, o próprio app oferece as versões futuras. O usuário sempre confirma a instalação no aviso.
+A verificação automática vale para instalações feitas pelo instalador e registradas no Windows. A versão 1.0.8 troca a consulta da API pelo manifesto da release; quem usa 1.0.7 ou anterior precisa instalar 1.0.8 uma vez manualmente. Depois disso, o próprio app oferece as versões futuras. O usuário sempre confirma a instalação no aviso.
 
-O GitHub Actions compila e executa a verificação do cofre em cada alteração da branch `main`. Para publicar uma versão, aumente `Version` em `NeuraPlay.csproj` e `installer/NeuraPlay.Setup.csproj`, envie a alteração e crie/envie uma tag estável no formato `vMAJOR.MINOR.PATCH` (por exemplo `v1.0.7`). O workflow compila um instalador Windows independente, testa se ele extrai o payload com a versão correta e cria a release com ele anexado. O repositório e as releases precisam ser públicos para que os PCs baixem os arquivos sem login; isso também torna o código-fonte visível.
+O GitHub Actions compila e executa a verificação do cofre em cada alteração da branch `main`. Para publicar uma versão, aumente `Version` em `NeuraPlay.csproj` e `installer/NeuraPlay.Setup.csproj`, envie a alteração e crie/envie uma tag estável no formato `vMAJOR.MINOR.PATCH` (por exemplo `v1.0.8`). O workflow compila um instalador Windows independente, testa se ele extrai o payload com a versão correta, gera e valida o manifesto de atualização e cria a release com ambos os arquivos anexados. O repositório e as releases precisam ser públicos para que os PCs baixem os arquivos sem login; isso também torna o código-fonte visível.
 
 ## Verificação
 

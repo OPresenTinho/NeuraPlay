@@ -46,11 +46,31 @@ jobs:
       - name: Rename release installer
         shell: pwsh
         run: Copy-Item .\installer\bin\Release\net8.0-windows\win-x64\publish\NeuraPlay-Setup.exe ".\artifacts\NeuraPlay-Setup-$($env:GITHUB_REF_NAME).exe"
+      - name: Create and validate update manifest
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.value }}'
+          $installer = "NeuraPlay-Setup-$($env:GITHUB_REF_NAME).exe"
+          $installerPath = Join-Path (Resolve-Path .\artifacts).Path $installer
+          $manifest = [ordered]@{
+            version = $version
+            installer = $installer
+            downloadUrl = "https://github.com/OPresenTinho/NeuraPlay/releases/download/$($env:GITHUB_REF_NAME)/$installer"
+            size = (Get-Item $installerPath).Length
+            sha256 = (Get-FileHash -Algorithm SHA256 $installerPath).Hash.ToLowerInvariant()
+          }
+          $manifestPath = Join-Path (Resolve-Path .\artifacts).Path 'NeuraPlay-update.json'
+          $manifest | ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM $manifestPath
+          $written = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          if ($written.version -ne $version -or $written.installer -ne $installer) { throw 'The update manifest does not match this release.' }
+          if ($written.sha256 -ne (Get-FileHash -Algorithm SHA256 $installerPath).Hash.ToLowerInvariant()) { throw 'The update manifest SHA-256 does not match the installer.' }
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
           name: Neura Play ${{ github.ref_name }}
           generate_release_notes: true
-          files: .\artifacts\NeuraPlay-Setup-${{ github.ref_name }}.exe
+          files: |
+            .\artifacts\NeuraPlay-Setup-${{ github.ref_name }}.exe
+            .\artifacts\NeuraPlay-update.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
