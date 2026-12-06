@@ -14,6 +14,15 @@ try
         AdBlockRules.ShouldBlock("https://www.crazygames.com/game/example"))
         throw new Exception("Bloqueio de anúncios falhou ao validar domínios conhecidos e limites de hostname.");
 
+    if (AdBlockRules.FindAllowedSite("https://play.example.com/game", ["example.com"]) != "example.com" ||
+        AdBlockRules.FindAllowedSite("https://example.com", ["example.com"]) != "example.com" ||
+        AdBlockRules.FindAllowedSite("https://notexample.com", ["example.com"]) is not null ||
+        AdBlockRules.FindAllowedSite("https://example.com.attacker.test", ["example.com"]) is not null ||
+        AdBlockRules.FindAllowedSite("data:text/html,hello", ["example.com"]) is not null ||
+        !AdBlockRules.IsHostnameWithin("sub.play.example.com", "example.com") ||
+        AdBlockRules.IsHostnameWithin("example.com.attacker.test", "example.com"))
+        throw new Exception("A exceção do bloqueador por site falhou ao validar hostname, subdomínio ou limites.");
+
     var master = "Smoke-Test Master Password 2026!";
     var payload = new CloudVaultPayload
     {
@@ -140,7 +149,8 @@ try
         crossDeviceMergeAndDeletion = true,
         manualBackupFileMerge = true,
         manualBackupRestoreWithDifferentPasswords = true,
-        windowsDpapiRoundTrip = true
+        windowsDpapiRoundTrip = true,
+        siteExceptionHostnameBoundaries = true
     }));
 }
 finally

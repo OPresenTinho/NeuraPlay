@@ -12,6 +12,7 @@ Navegador para Windows com abas, favoritos, histórico e recursos voltados a jog
 - Busca configurável entre Google, Bing e DuckDuckGo.
 - Tentativa de recuperação da página quando o processo de renderização do WebView2 falha.
 - Bloqueador integrado uBlock Origin Lite com botão para ativar/desativar e listas uBlock, EasyList, EasyPrivacy e Peter Lowe; a preferência fica salva entre sessões.
+- Exceção por site: na página aberta, o botão **Desativar neste site** permite anúncios no domínio e nos subdomínios; a opção **Ativar bloqueio neste site** remove a exceção. A lista é salva no perfil e as mudanças de filtragem se aplicam a novas requisições; recarregue a página quando isso for seguro. Indisponível nas guias anônimas.
 - Verificação diária de novas versões do Neura Play; quando há uma versão nova, o usuário pode baixar, instalar e reiniciar o navegador pelo próprio app.
 - Modo gamer opcional que define os processos WebView2 como “Acima do normal”. Isso não garante mais FPS e pode reduzir a resposta de outros programas.
 - Cofre de senhas do Neura Play, com adição manual, importação de CSV do Chrome e backup manual criptografado de favoritos e senhas.

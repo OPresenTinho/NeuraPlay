@@ -140,4 +140,44 @@ internal static class AdBlockRules
 
         return false;
     }
+
+    internal static string? GetHostname(string? address)
+    {
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return null;
+        return uri.IdnHost.TrimEnd('.').ToLowerInvariant();
+    }
+
+    internal static string? NormalizeHostname(string? hostname)
+    {
+        var value = (hostname ?? "").Trim();
+        if (value.Length == 0)
+            return null;
+        if (!value.Contains("://", StringComparison.Ordinal))
+            value = "https://" + value;
+        return GetHostname(value);
+    }
+
+    internal static string? FindAllowedSite(string? pageAddress, IEnumerable<string> allowedHosts)
+    {
+        var host = GetHostname(pageAddress);
+        if (host is null)
+            return null;
+        foreach (var allowed in allowedHosts)
+        {
+            var normalized = NormalizeHostname(allowed);
+            if (normalized is not null && IsHostnameWithin(host, normalized))
+                return normalized;
+        }
+        return null;
+    }
+
+    internal static bool IsHostnameWithin(string? hostname, string? parentHostname)
+    {
+        var host = NormalizeHostname(hostname);
+        var parent = NormalizeHostname(parentHostname);
+        return host is not null && parent is not null &&
+            (string.Equals(host, parent, StringComparison.OrdinalIgnoreCase) ||
+             host.EndsWith("." + parent, StringComparison.OrdinalIgnoreCase));
+    }
 }

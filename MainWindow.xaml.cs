@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private readonly SemaphoreSlim _saveLock = new(1, 1);
     private readonly SemaphoreSlim _vaultSaveLock = new(1, 1);
     private readonly SemaphoreSlim _adBlockExtensionLock = new(1, 1);
+    private readonly SemaphoreSlim _adBlockBridgeLock = new(1, 1);
     private readonly string _dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeuraPlay");
     private readonly string _previousDataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeuraNavegador");
     private readonly string _legacyDataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UltraBrowser");
@@ -38,6 +39,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _sessionTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     private readonly Dictionary<int, ProcessPriorityClass> _originalPriorities = [];
     private readonly Dictionary<string, AdBlockProfileState> _adBlockStates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _adBlockAllowedSites = new(StringComparer.OrdinalIgnoreCase);
     private List<FavoriteEntry> _favorites = [];
     private List<BrowserProfile> _browserProfiles = [];
     private BrowserProfile _activeBrowserProfile = new();
@@ -47,6 +49,7 @@ public partial class MainWindow : Window
     private List<VaultTombstone> _deletedPasswords = [];
     private CoreWebView2Environment? _environment;
     private CoreWebView2Environment? _privateEnvironment;
+    private WebView2? _adBlockBridgeView;
     private string? _privateUserDataPath;
     private string ProfileDataDirectory => BrowserProfileStore.GetDataDirectory(_dataDirectory, _activeBrowserProfile);
     private string SessionPath => Path.Combine(ProfileDataDirectory, "session.json");
@@ -170,6 +173,10 @@ public partial class MainWindow : Window
             _deletedFavorites = MergeTombstones(session.DeletedFavorites ?? []);
             _history = session.History ?? [];
             _adBlockEnabled = session.AdBlockEnabled;
+            _adBlockAllowedSites.Clear();
+            foreach (var host in session.AdBlockAllowedSites ?? [])
+                if (AdBlockRules.NormalizeHostname(host) is { } normalizedHost)
+                    _adBlockAllowedSites.Add(normalizedHost);
             _passwordAutosaveEnabled = session.PasswordAutosaveEnabled;
             await LoadVaultStateAsync();
             var restoredTabs = 0;
@@ -379,11 +386,13 @@ public partial class MainWindow : Window
         await EndPrivateSessionAsync();
         foreach (var tab in _tabs)
             DisposeTabWebView(tab);
+        await DisposeAdBlockBridgeAsync();
         _tabs.Clear();
         Tabs.Items.Clear();
         BrowserSurface.Children.Clear();
         _environment = null;
         _adBlockStates.Clear();
+        _adBlockAllowedSites.Clear();
 
         _activeBrowserProfile = profile;
         File.WriteAllText(_activeProfilePath, profile.Id, Encoding.UTF8);
@@ -404,6 +413,9 @@ public partial class MainWindow : Window
         _deletedFavorites = MergeTombstones(session.DeletedFavorites ?? []);
         _history = session.History ?? [];
         _adBlockEnabled = session.AdBlockEnabled;
+        foreach (var host in session.AdBlockAllowedSites ?? [])
+            if (AdBlockRules.NormalizeHostname(host) is { } normalizedHost)
+                _adBlockAllowedSites.Add(normalizedHost);
         _passwordAutosaveEnabled = session.PasswordAutosaveEnabled;
         _gamerMode = session.GamerMode;
         _searchEngine = NormalizeSearchEngine(session.SearchEngine);
@@ -528,6 +540,7 @@ public partial class MainWindow : Window
         CaptionTitle.Text = modePrefix + displayTitle;
         UpdateFavoriteButton(tab);
         UpdatePasswordFillButton();
+        UpdateSiteAdBlockButton();
     }
 
     private async Task EnsureTabLoadedAsync(BrowserTab tab)
@@ -925,6 +938,7 @@ public partial class MainWindow : Window
         UpdateAddressBar(tab);
         UpdateFavoriteButton(tab);
         UpdatePasswordFillButton();
+        UpdateSiteAdBlockButton();
         RequestSave();
     }
 
@@ -1280,10 +1294,194 @@ public partial class MainWindow : Window
         }
 
         UpdateAdBlockButton();
+        UpdateSiteAdBlockButton();
         StatusText.Text = _adBlockEnabled
             ? "Bloqueador ligado. Recarregue páginas abertas para aplicar em tudo."
             : "Bloqueio de anúncios desligado";
         RequestSave();
+    }
+
+    private async void SiteAdBlock_Click(object sender, RoutedEventArgs e)
+    {
+        if (Tabs.SelectedItem is not TabItem selected || selected.Tag is not BrowserTab tab || tab.IsPrivate || !_adBlockEnabled)
+            return;
+
+        var host = AdBlockRules.GetHostname(tab.WebView?.CoreWebView2.Source ?? tab.Url);
+        if (host is null)
+            return;
+
+        var state = _adBlockStates.TryGetValue(WebViewDataPath, out var profileState) ? profileState : null;
+        if (state?.Resolved != true)
+            return;
+
+        var allowedHost = AdBlockRules.FindAllowedSite(tab.WebView?.CoreWebView2.Source ?? tab.Url, _adBlockAllowedSites);
+        try
+        {
+            if (allowedHost is null)
+            {
+                if (state.Extension is not null)
+                    await SetExtensionFilteringModeAsync(state.Extension, host, 0);
+                foreach (var descendant in _adBlockAllowedSites.Where(savedHost =>
+                    !string.Equals(savedHost, host, StringComparison.OrdinalIgnoreCase) &&
+                    AdBlockRules.IsHostnameWithin(savedHost, host)).ToArray())
+                    _adBlockAllowedSites.Remove(descendant);
+                _adBlockAllowedSites.Add(host);
+                StatusText.Text = $"Anúncios permitidos em {host} e subdomínios. Recarregue quando for seguro.";
+            }
+            else
+            {
+                if (state.Extension is not null)
+                {
+                    var mode = await SendAdBlockExtensionMessageAsync(state.Extension, new { what = "getDefaultFilteringMode" });
+                    if (mode.ValueKind != JsonValueKind.Number || !mode.TryGetInt32(out var defaultMode))
+                        throw new InvalidDataException("O uBlock Lite não retornou o modo padrão de filtragem.");
+                    await SetExtensionFilteringModeAsync(state.Extension, allowedHost, defaultMode);
+                }
+                _adBlockAllowedSites.Remove(allowedHost);
+                StatusText.Text = $"Bloqueio reativado em {allowedHost} e subdomínios. Recarregue quando for seguro.";
+            }
+
+            UpdateSiteAdBlockButton();
+            RequestSave();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Debug.WriteLine($"Não foi possível mudar o bloqueio neste site: {ex}");
+            StatusText.Text = $"Não foi possível alterar o bloqueio em {host}: {ex.Message}";
+        }
+    }
+
+    private void UpdateSiteAdBlockButton()
+    {
+        if (SiteAdBlockButton is null || SiteAdBlockLabel is null || SiteAdBlockDescription is null)
+            return;
+
+        var tab = (Tabs.SelectedItem as TabItem)?.Tag as BrowserTab;
+        var address = tab?.WebView?.CoreWebView2.Source ?? tab?.Url;
+        var host = AdBlockRules.GetHostname(address);
+        var allowedHost = tab?.IsPrivate == true ? null : AdBlockRules.FindAllowedSite(address, _adBlockAllowedSites);
+        var state = tab is { IsPrivate: false } && _adBlockStates.TryGetValue(WebViewDataPath, out var profileState)
+            ? profileState
+            : null;
+        var canChange = tab is { IsPrivate: false } && host is not null && _adBlockEnabled && state?.Resolved == true;
+
+        SiteAdBlockButton.IsEnabled = canChange;
+        SiteAdBlockLabel.Text = allowedHost is null ? "Desativar neste site" : "Ativar bloqueio neste site";
+        SiteAdBlockDescription.Text = tab?.IsPrivate == true
+            ? "Ajuste por site indisponível na guia anônima."
+            : host is null
+                ? "Abra um site para ajustar os anúncios."
+                : !_adBlockEnabled
+                    ? "Ligue o bloqueador geral para ajustar este site."
+                    : state?.Resolved != true
+                        ? "Aguardando o bloqueador ficar pronto…"
+                        : allowedHost is null
+                            ? $"Anúncios bloqueados em {host}; clique para permitir."
+                            : $"Anúncios permitidos em {allowedHost} e subdomínios.";
+        SiteAdBlockButton.ToolTip = allowedHost is null
+            ? "Permitir anúncios neste domínio e nos subdomínios. A preferência fica salva neste perfil."
+            : "Remover a exceção e bloquear anúncios neste domínio e nos subdomínios.";
+    }
+
+    private async Task SetExtensionFilteringModeAsync(CoreWebView2BrowserExtension extension, string hostname, int mode)
+    {
+        var effectiveMode = await SendAdBlockExtensionMessageAsync(extension, new { what = "setFilteringMode", hostname, level = mode });
+        if (effectiveMode.ValueKind != JsonValueKind.Number || !effectiveMode.TryGetInt32(out var value) || value != mode)
+            throw new InvalidOperationException("O uBlock Lite não aplicou o modo de filtragem solicitado.");
+    }
+
+    private async Task<JsonElement> SendAdBlockExtensionMessageAsync(CoreWebView2BrowserExtension extension, object request)
+    {
+        await _adBlockBridgeLock.WaitAsync();
+        try
+        {
+            if (_environment is null)
+                throw new InvalidOperationException("O perfil do navegador ainda não está pronto.");
+
+            var bridge = _adBlockBridgeView;
+            if (bridge is null)
+            {
+                bridge = new WebView2
+                {
+                    Width = 1,
+                    Height = 1,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Visibility = Visibility.Hidden,
+                    IsHitTestVisible = false,
+                    Focusable = false
+                };
+                Grid.SetRow(bridge, 1);
+                RootGrid.Children.Add(bridge);
+                _adBlockBridgeView = bridge;
+                await bridge.EnsureCoreWebView2Async(_environment);
+            }
+
+            var extensionUrl = $"chrome-extension://{extension.Id}/dashboard.html";
+            if (!string.Equals(bridge.CoreWebView2.Source, extensionUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                var navigation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnNavigationCompleted(object? _, CoreWebView2NavigationCompletedEventArgs args) => navigation.TrySetResult(args.IsSuccess);
+                bridge.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
+                try
+                {
+                    bridge.CoreWebView2.Navigate(extensionUrl);
+                    var completed = await Task.WhenAny(navigation.Task, Task.Delay(TimeSpan.FromSeconds(12)));
+                    if (completed != navigation.Task || !await navigation.Task)
+                        throw new InvalidOperationException("A página de controle do bloqueador não carregou.");
+                }
+                finally
+                {
+                    bridge.CoreWebView2.NavigationCompleted -= OnNavigationCompleted;
+                }
+            }
+
+            var requestJson = JsonSerializer.Serialize(request);
+            var requestLiteral = JsonSerializer.Serialize(requestJson);
+            var script = "window.__neuraFilterReply = ''; chrome.runtime.sendMessage(JSON.parse(" + requestLiteral + "), response => { const error = chrome.runtime.lastError; window.__neuraFilterReply = JSON.stringify({ response: response ?? null, error: error ? error.message : null }); }); true;";
+            await bridge.CoreWebView2.ExecuteScriptAsync(script);
+
+            for (var attempt = 0; attempt < 100; attempt++)
+            {
+                await Task.Delay(50);
+                var rawReply = await bridge.CoreWebView2.ExecuteScriptAsync("window.__neuraFilterReply || ''");
+                var reply = JsonSerializer.Deserialize<string>(rawReply);
+                if (string.IsNullOrEmpty(reply))
+                    continue;
+
+                using var document = JsonDocument.Parse(reply);
+                var root = document.RootElement;
+                if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String)
+                    throw new InvalidOperationException(error.GetString());
+                if (root.TryGetProperty("response", out var response))
+                    return response.Clone();
+                using var nullDocument = JsonDocument.Parse("null");
+                return nullDocument.RootElement.Clone();
+            }
+
+            throw new TimeoutException("O uBlock Lite não respondeu à alteração do site.");
+        }
+        finally
+        {
+            _adBlockBridgeLock.Release();
+        }
+    }
+
+    private async Task DisposeAdBlockBridgeAsync()
+    {
+        await _adBlockBridgeLock.WaitAsync();
+        try
+        {
+            if (_adBlockBridgeView is not { } bridge)
+                return;
+            _adBlockBridgeView = null;
+            RootGrid.Children.Remove(bridge);
+            try { bridge.Dispose(); } catch { }
+        }
+        finally
+        {
+            _adBlockBridgeLock.Release();
+        }
     }
 
     private string GetWebViewDataPath(BrowserTab tab) => tab.IsPrivate
@@ -1422,7 +1620,7 @@ public partial class MainWindow : Window
         return await CoreWebView2Environment.CreateAsync(null, dataPath ?? WebViewDataPath, options);
     }
 
-    private static void ConfigureAdBlocking(CoreWebView2 core, bool enabled)
+    private void ConfigureAdBlocking(CoreWebView2 core, bool enabled)
     {
         foreach (var filter in AdBlockRules.RequestFilters)
         {
@@ -1437,9 +1635,12 @@ public partial class MainWindow : Window
             core.WebResourceRequested += OnAdBlockWebResourceRequested;
     }
 
-    private static void OnAdBlockWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs args)
+    private void OnAdBlockWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs args)
     {
         if (sender is not CoreWebView2 core || !AdBlockRules.ShouldBlock(args.Request.Uri))
+            return;
+        var tab = _tabs.FirstOrDefault(item => !item.IsPrivate && ReferenceEquals(item.WebView?.CoreWebView2, core));
+        if (tab is not null && AdBlockRules.FindAllowedSite(core.Source, _adBlockAllowedSites) is not null)
             return;
         args.Response = core.Environment.CreateWebResourceResponse(Stream.Null, 204, "No Content", "");
     }
@@ -1463,6 +1664,7 @@ public partial class MainWindow : Window
         AdBlockButton.ToolTip = state?.Extension is not null
             ? "Bloqueio integrado com uBlock Origin Lite, EasyList, EasyPrivacy e regras de privacidade. As listas acompanham os lançamentos do Neura Play. Anúncios servidos pelo próprio site ainda podem passar; vídeos de recompensa podem ser afetados."
             : "Ative ou desative o bloqueio básico local. Alguns anúncios integrados ao site ainda podem aparecer; vídeos de recompensa podem ser afetados.";
+        UpdateSiteAdBlockButton();
     }
 
     private void QueueVaultSave()
@@ -2464,6 +2666,7 @@ public partial class MainWindow : Window
                 ActiveTabIndex = activeIndex,
                 GamerMode = _gamerMode,
                 AdBlockEnabled = _adBlockEnabled,
+                AdBlockAllowedSites = _adBlockAllowedSites.Order(StringComparer.OrdinalIgnoreCase).ToList(),
                 PasswordAutosaveEnabled = _passwordAutosaveEnabled,
                 SearchEngine = _searchEngine,
                 Favorites = _favorites.ToList(),
@@ -2491,6 +2694,7 @@ public partial class MainWindow : Window
             RestorePriorities();
             foreach (var tab in _tabs)
                 DisposeTabWebView(tab);
+            await DisposeAdBlockBridgeAsync();
             return;
         }
 
@@ -2502,6 +2706,7 @@ public partial class MainWindow : Window
         RestorePriorities();
         foreach (var tab in _tabs)
             DisposeTabWebView(tab);
+        await DisposeAdBlockBridgeAsync();
         await EndPrivateSessionAsync();
         Close();
     }
