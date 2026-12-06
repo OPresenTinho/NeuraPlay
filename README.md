@@ -57,7 +57,7 @@ O atualizador consulta a versão estável mais recente em `OPresenTinho/NeuraPla
 
 A verificação automática vale para instalações feitas pelo instalador e registradas no Windows. A versão 1.0.3 é a primeira com esse atualizador; quem usa versões anteriores precisa instalar 1.0.3 uma vez manualmente. Depois disso, o próprio app oferece as versões futuras. O usuário sempre confirma a instalação no aviso.
 
-O GitHub Actions compila e executa a verificação do cofre em cada alteração da branch `main`. Para publicar uma versão, aumente `Version` em `NeuraPlay.csproj` e `installer/NeuraPlay.Setup.csproj`, envie a alteração e crie/envie uma tag estável no formato `vMAJOR.MINOR.PATCH` (por exemplo `v1.0.5`). O workflow compila um instalador Windows independente, testa se ele extrai o payload com a versão correta e cria a release com ele anexado. O repositório e as releases precisam ser públicos para que os PCs baixem os arquivos sem login; isso também torna o código-fonte visível.
+O GitHub Actions compila e executa a verificação do cofre em cada alteração da branch `main`. Para publicar uma versão, aumente `Version` em `NeuraPlay.csproj` e `installer/NeuraPlay.Setup.csproj`, envie a alteração e crie/envie uma tag estável no formato `vMAJOR.MINOR.PATCH` (por exemplo `v1.0.6`). O workflow compila um instalador Windows independente, testa se ele extrai o payload com a versão correta e cria a release com ele anexado. O repositório e as releases precisam ser públicos para que os PCs baixem os arquivos sem login; isso também torna o código-fonte visível.
 
 ## Verificação
 

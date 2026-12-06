@@ -56,6 +56,7 @@ public partial class MainWindow : Window
     private bool _recovering;
     private bool _savePending;
     private bool _closeAfterSave;
+    private bool _isCheckingForUpdates;
     private string _searchEngine = "Google";
 
     public MainWindow()
@@ -94,7 +95,7 @@ public partial class MainWindow : Window
             _gamerMode = session.GamerMode;
             _searchEngine = NormalizeSearchEngine(session.SearchEngine);
             _environment = await CoreWebView2Environment.CreateAsync(null, WebViewDataPath);
-            RuntimeLabel.Text = $"Edge {CoreWebView2Environment.GetAvailableBrowserVersionString()}";
+            SetUpdateStatus($"Versão {NeuraPlayUpdater.CurrentVersion.ToString(3)}", Color.FromRgb(127, 155, 181));
             _ready = true;
             _initializing = false;
             _sessionTimer.Start();
@@ -1830,17 +1831,39 @@ public partial class MainWindow : Window
         Close();
     }
 
-    private async Task CheckForUpdatesAsync()
+    private async void CheckUpdates_Click(object sender, RoutedEventArgs e) => await CheckForUpdatesAsync(force: true);
+
+    private void SetUpdateStatus(string text, Color color)
     {
-        if (!NeuraPlayUpdater.ShouldCheck(_dataDirectory))
+        UpdateStatusLabel.Text = text;
+        UpdateStatusDot.Fill = new SolidColorBrush(color);
+    }
+
+    private async Task CheckForUpdatesAsync(bool force = false)
+    {
+        if (_isCheckingForUpdates || !force && !NeuraPlayUpdater.ShouldCheck(_dataDirectory))
             return;
+
+        _isCheckingForUpdates = true;
+        if (IsLoaded)
+        {
+            CheckUpdatesButton.IsEnabled = false;
+            SetUpdateStatus("Verificando no GitHub…", Color.FromRgb(94, 191, 255));
+        }
 
         try
         {
             var release = await NeuraPlayUpdater.CheckAsync();
             NeuraPlayUpdater.MarkChecked(_dataDirectory);
-            if (release is null || !IsLoaded)
+            if (!IsLoaded)
                 return;
+            if (release is null)
+            {
+                SetUpdateStatus($"Atualizado · v{NeuraPlayUpdater.CurrentVersion.ToString(3)}", Color.FromRgb(87, 214, 162));
+                return;
+            }
+
+            SetUpdateStatus($"Versão {release.Version} disponível", Color.FromRgb(255, 190, 91));
 
             var answer = MessageBox.Show(this,
                 $"A versão {release.Version} do Neura Play está disponível. Sua versão atual é {NeuraPlayUpdater.CurrentVersion}.\n\nDeseja baixar e instalar a atualização agora? O navegador será fechado e reaberto ao concluir.",
@@ -1851,11 +1874,13 @@ public partial class MainWindow : Window
             var installDirectory = NeuraPlayUpdater.GetInstalledDirectory();
             if (installDirectory is null)
             {
+                SetUpdateStatus("Instale pelo Setup oficial", Color.FromRgb(255, 190, 91));
                 MessageBox.Show(this, "A atualização automática está disponível para instalações feitas pelo instalador. Reinstale pelo instalador oficial para habilitá-la.",
                     "Atualização indisponível", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
+            SetUpdateStatus($"Baixando v{release.Version}…", Color.FromRgb(94, 191, 255));
             StatusText.Text = $"Baixando atualização {release.Version}…";
             var setupPath = await NeuraPlayUpdater.DownloadAsync(release, _dataDirectory);
             var start = new ProcessStartInfo(setupPath) { UseShellExecute = true };
@@ -1870,17 +1895,28 @@ public partial class MainWindow : Window
         }
         catch (HttpRequestException)
         {
-            // Update checks are best-effort and must not interfere with browsing.
+            if (IsLoaded)
+                SetUpdateStatus("Sem conexão com GitHub", Color.FromRgb(255, 190, 91));
         }
         catch (TaskCanceledException)
         {
-            // A slow or unavailable network must not delay startup.
+            if (IsLoaded)
+                SetUpdateStatus("Verificação demorou demais", Color.FromRgb(255, 190, 91));
         }
         catch (Exception ex)
         {
             if (IsLoaded)
+            {
+                SetUpdateStatus("Falha ao verificar atualização", Color.FromRgb(244, 115, 125));
                 StatusText.Text = "Não foi possível verificar atualizações";
+            }
             Debug.WriteLine($"Neura Play update check failed: {ex}");
+        }
+        finally
+        {
+            _isCheckingForUpdates = false;
+            if (IsLoaded)
+                CheckUpdatesButton.IsEnabled = true;
         }
     }
 

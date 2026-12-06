@@ -173,8 +173,9 @@
                     </ScrollViewer>
                     <Border Grid.Row="1" Background="#0C1B2B" BorderBrush="#1D3A55" BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,12,0,0">
                         <StackPanel>
-                            <StackPanel Orientation="Horizontal"><Ellipse Width="7" Height="7" Fill="#57D6A2" Margin="0,0,8,0"/><TextBlock Text="MOTOR WEB" Foreground="#CAE5FA" FontSize="10" FontWeight="Bold"/></StackPanel>
-                            <TextBlock x:Name="RuntimeLabel" Text="Iniciando WebView2…" Foreground="#8195A9" FontSize="10" Margin="15,7,0,0"/>
+                            <StackPanel Orientation="Horizontal"><Ellipse x:Name="UpdateStatusDot" Width="7" Height="7" Fill="#7F9BB5" Margin="0,0,8,0"/><TextBlock Text="ATUALIZAÇÕES" Foreground="#CAE5FA" FontSize="10" FontWeight="Bold"/></StackPanel>
+                            <TextBlock x:Name="UpdateStatusLabel" Text="Verificação automática ativa" Foreground="#9BAEC1" FontSize="9" Margin="15,7,0,0" TextTrimming="CharacterEllipsis"/>
+                            <Button x:Name="CheckUpdatesButton" Style="{StaticResource ChromeButton}" Content="Verificar agora" FontSize="10" Padding="8,3" Height="30" MinHeight="30" Margin="0,8,0,0" HorizontalAlignment="Stretch" Background="#10263D" Foreground="#D8EEFF" ToolTip="Consultar novas versões no GitHub agora" Click="CheckUpdates_Click"/>
                         </StackPanel>
                     </Border>
                 </Grid>
