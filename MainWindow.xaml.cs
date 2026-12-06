@@ -1836,6 +1836,7 @@ public partial class MainWindow : Window
     private void SetUpdateStatus(string text, Color color)
     {
         UpdateStatusLabel.Text = text;
+        UpdateStatusLabel.ToolTip = text;
         UpdateStatusDot.Fill = new SolidColorBrush(color);
     }
 
@@ -1893,10 +1894,22 @@ public partial class MainWindow : Window
             Process.Start(start);
             Close();
         }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
+        {
+            if (IsLoaded)
+            {
+                NeuraPlayUpdater.MarkChecked(_dataDirectory);
+                SetUpdateStatus("Limite temporário do GitHub", Color.FromRgb(255, 190, 91));
+                UpdateStatusLabel.ToolTip = "O GitHub limitou consultas públicas deste endereço. Tente novamente mais tarde.";
+            }
+        }
         catch (HttpRequestException)
         {
             if (IsLoaded)
-                SetUpdateStatus("Sem conexão com GitHub", Color.FromRgb(255, 190, 91));
+            {
+                SetUpdateStatus("Falha ao conectar ao GitHub", Color.FromRgb(255, 190, 91));
+                UpdateStatusLabel.ToolTip = "Confira a conexão e tente novamente.";
+            }
         }
         catch (TaskCanceledException)
         {
