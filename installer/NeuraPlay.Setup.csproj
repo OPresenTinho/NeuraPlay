@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>NeuraPlay-Setup</AssemblyName>
+    <Product>Neura Play Setup</Product>
+    <Version>1.0.3</Version>
+    <AssemblyVersion>$(Version).0</AssemblyVersion>
+    <FileVersion>$(Version).0</FileVersion>
+    <ApplicationIcon>..\Assets\NeuraPlay.ico</ApplicationIcon>
+    <StartupObject>SetupEntry</StartupObject>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(NeuraPayloadZip)" Condition="Exists('$(NeuraPayloadZip)')" LogicalName="NeuraPlayPayload" />
+    <EmbeddedResource Include="..\Assets\NeuraPlay-preview.png" LogicalName="NeuraPlayLogoPng" />
+  </ItemGroup>
+  <Target Name="RequireNeuraPayload" BeforeTargets="Build" Condition="!Exists('$(NeuraPayloadZip)')">
+    <Error Text="NeuraPayloadZip must point to the prepared Neura Play payload ZIP." />
+  </Target>
+</Project>

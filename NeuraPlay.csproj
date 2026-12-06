@@ -1,0 +1,30 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>ultra_browser</RootNamespace>
+    <AssemblyName>NeuraPlay</AssemblyName>
+    <Product>Neura Play</Product>
+    <Version>1.0.3</Version>
+    <AssemblyVersion>$(Version).0</AssemblyVersion>
+    <FileVersion>$(Version).0</FileVersion>
+    <InformationalVersion>$(Version)</InformationalVersion>
+    <ApplicationIcon>Assets\NeuraPlay.ico</ApplicationIcon>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <Resource Include="Assets\NeuraPlay.ico" />
+    <Content Include="Assets\NeuraPlay.svg" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="tools\VaultSmokeTests\**\*.cs" />
+    <Compile Remove="installer\**\*.cs" />
+  </ItemGroup>
+
+</Project>

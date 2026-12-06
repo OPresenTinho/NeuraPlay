@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#10243b"/>
+      <stop offset="1" stop-color="#07111d"/>
+    </linearGradient>
+    <linearGradient id="neura" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8ad7ff"/>
+      <stop offset=".55" stop-color="#348cf5"/>
+      <stop offset="1" stop-color="#2f62ec"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#tile)" stroke="#244466" stroke-width="3"/>
+  <path d="M54 190V66h37l74 88V66h37v124h-36L91 102v88z" fill="url(#neura)"/>
+  <path d="M167 154l24 28h-26l-22-26z" fill="#69d8ff" opacity=".9"/>
+</svg>

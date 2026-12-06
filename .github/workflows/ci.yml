@@ -1,0 +1,37 @@
+name: Build and verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Read app version
+        id: version
+        shell: pwsh
+        run: |
+          [xml]$project = Get-Content .\NeuraPlay.csproj -Raw
+          "value=$($project.Project.PropertyGroup.Version | Select-Object -First 1)" >> $env:GITHUB_OUTPUT
+      - name: Restore and build browser
+        run: dotnet build .\NeuraPlay.csproj -c Release -p:Version=${{ steps.version.outputs.value }}
+      - name: Run vault smoke tests
+        run: dotnet run --project .\tools\VaultSmokeTests\VaultSmokeTests.csproj -c Release
+      - name: Publish browser payload
+        run: dotnet publish .\NeuraPlay.csproj -c Release -r win-x64 --self-contained false -p:Version=${{ steps.version.outputs.value }} -o .\artifacts\app
+      - name: Package installer payload
+        shell: pwsh
+        run: Compress-Archive -Path .\artifacts\app\* -DestinationPath .\artifacts\NeuraPlay-payload.zip -CompressionLevel Optimal
+      - name: Build installer
+        shell: pwsh
+        run: dotnet publish .\installer\NeuraPlay.Setup.csproj -c Release -r win-x64 --self-contained false -p:Version=${{ steps.version.outputs.value }} "-p:NeuraPayloadZip=$env:GITHUB_WORKSPACE\artifacts\NeuraPlay-payload.zip"
