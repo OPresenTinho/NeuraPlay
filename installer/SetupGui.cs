@@ -361,7 +361,7 @@ internal sealed class InstallerForm : Form
         content.Controls.Add(welcomePage);
 
         AddLabel(welcomePage, "Instalar Neura Play", 26, FontStyle.Bold, TextMain, 34, 30, 580, 40);
-        AddLabel(welcomePage, "Navegue, jogue e mantenha seus favoritos sincronizados entre PCs.", 10, FontStyle.Regular, TextSoft, 36, 75, 565, 24);
+        AddLabel(welcomePage, "Use backups criptografados para levar favoritos e senhas entre PCs.", 10, FontStyle.Regular, TextSoft, 36, 75, 565, 24);
         AddLine(welcomePage, 36, 111, 570);
 
         AddLabel(welcomePage, "LOCAL DE INSTALAÇÃO", 8, FontStyle.Bold, TextSoft, 38, 132, 250, 20);

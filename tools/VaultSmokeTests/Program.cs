@@ -80,20 +80,44 @@ try
         Favorites = [new FavoriteEntry { Url = "https://b.example/", AddedAt = DateTime.UtcNow }],
         Passwords = [new VaultCredential { Site = "https://b.example/", Username = "b", Password = "secret-b" }]
     }, master);
-    var syncOnB = CloudVaultStore.MergePayloads("pc-b", [
+    var mergedOnPcB = CloudVaultStore.MergePayloads("pc-b", [
         await CloudVaultStore.LoadAsync(pcAPath, master),
         await CloudVaultStore.LoadAsync(pcBPath, master)
     ]);
-    await CloudVaultStore.SaveAsync(pcBPath, syncOnB, master);
-    var syncOnA = CloudVaultStore.MergePayloads("pc-a", [
+    await CloudVaultStore.SaveAsync(pcBPath, mergedOnPcB, master);
+    var mergedOnPcA = CloudVaultStore.MergePayloads("pc-a", [
         await CloudVaultStore.LoadAsync(pcAPath, master),
         await CloudVaultStore.LoadAsync(pcBPath, master)
     ]);
-    await CloudVaultStore.SaveAsync(pcAPath, syncOnA, master);
+    await CloudVaultStore.SaveAsync(pcAPath, mergedOnPcA, master);
     var finalA = await CloudVaultStore.LoadAsync(pcAPath, master);
     var finalB = await CloudVaultStore.LoadAsync(pcBPath, master);
     if (finalA.Favorites.Count != 2 || finalB.Favorites.Count != 2 || finalA.Passwords.Count != 2 || finalB.Passwords.Count != 2)
-        throw new Exception("Dois arquivos independentes de PCs não convergiram para os mesmos dados.");
+        throw new Exception("A mesclagem manual dos backups de dois PCs não preservou os dados.");
+
+    var backupMaster = "Backup Master Password 2026!";
+    var localMaster = "Local Profile Master Password 2026!";
+    var manualBackupPath = Path.Combine(temp, "manual-backup.npvault");
+    var localProfilePath = Path.Combine(temp, "local-profile.npvault");
+    await CloudVaultStore.SaveAsync(manualBackupPath, new CloudVaultPayload
+    {
+        Favorites = [new FavoriteEntry { Url = "https://backup.example/", Title = "Backup" }],
+        Passwords = [new VaultCredential { Site = "https://backup.example/", Username = "backup-user", Password = "backup-secret" }]
+    }, backupMaster);
+    await CloudVaultStore.SaveAsync(localProfilePath, new CloudVaultPayload
+    {
+        Favorites = [new FavoriteEntry { Url = "https://local.example/", Title = "Local" }],
+        Passwords = [new VaultCredential { Site = "https://local.example/", Username = "local-user", Password = "local-secret" }]
+    }, localMaster);
+    var importedBackup = await CloudVaultStore.LoadAsync(manualBackupPath, backupMaster);
+    var localProfile = await CloudVaultStore.LoadAsync(localProfilePath, localMaster);
+    var restoredMerge = CloudVaultStore.MergePayloads("restored-profile", [localProfile, importedBackup]);
+    await CloudVaultStore.SaveAsync(localProfilePath, restoredMerge, localMaster);
+    var restoredLocal = await CloudVaultStore.LoadAsync(localProfilePath, localMaster);
+    if (restoredLocal.Favorites.Count != 2 || restoredLocal.Passwords.Count != 2 ||
+        restoredLocal.Passwords.All(item => item.Password != "backup-secret") ||
+        restoredLocal.Passwords.All(item => item.Password != "local-secret"))
+        throw new Exception("Restaurar backup não mesclou dados quando as senhas mestras eram diferentes.");
 
     var secret = System.Text.Encoding.UTF8.GetBytes("chave-local");
     var protectedBytes = CloudVaultStore.ProtectForCurrentWindowsUser(secret);
@@ -114,7 +138,8 @@ try
         noPlaintextSecrets = true,
         chromeCsvQuotedFields = true,
         crossDeviceMergeAndDeletion = true,
-        twoDeviceFileSync = true,
+        manualBackupFileMerge = true,
+        manualBackupRestoreWithDifferentPasswords = true,
         windowsDpapiRoundTrip = true
     }));
 }

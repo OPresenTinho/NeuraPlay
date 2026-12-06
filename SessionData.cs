@@ -102,6 +102,8 @@ internal sealed class BrowserTab
     public bool IsLoading { get; set; }
     public int RecoveryAttempts { get; set; }
     public string? LastInternalUrl { get; set; }
+    public bool IsPrivate { get; init; }
+    public bool IsClosed { get; set; }
     public bool IsStartPage => string.IsNullOrWhiteSpace(Url) || Url is "about:ultra-start" or "about:neura-home";
     public bool IsHistoryPage => Url == "about:neura-history";
     public bool IsFavoritesPage => Url == "about:neura-favorites";

@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -13,6 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -26,37 +28,38 @@ public partial class MainWindow : Window
     private const string RuntimeUrl = "https://developer.microsoft.com/microsoft-edge/webview2/";
     private readonly List<BrowserTab> _tabs = [];
     private readonly SemaphoreSlim _saveLock = new(1, 1);
-    private readonly SemaphoreSlim _vaultSyncLock = new(1, 1);
+    private readonly SemaphoreSlim _vaultSaveLock = new(1, 1);
     private readonly SemaphoreSlim _adBlockExtensionLock = new(1, 1);
     private readonly string _dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeuraPlay");
     private readonly string _previousDataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeuraNavegador");
     private readonly string _legacyDataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UltraBrowser");
+    private readonly string _profilesPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeuraPlay", "profiles.json");
+    private readonly string _activeProfilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeuraPlay", "active-profile.txt");
     private readonly DispatcherTimer _sessionTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     private readonly Dictionary<int, ProcessPriorityClass> _originalPriorities = [];
+    private readonly Dictionary<string, AdBlockProfileState> _adBlockStates = new(StringComparer.OrdinalIgnoreCase);
     private List<FavoriteEntry> _favorites = [];
+    private List<BrowserProfile> _browserProfiles = [];
+    private BrowserProfile _activeBrowserProfile = new();
     private List<HistoryEntry> _history = [];
     private List<VaultCredential> _vaultPasswords = [];
     private List<VaultTombstone> _deletedFavorites = [];
     private List<VaultTombstone> _deletedPasswords = [];
     private CoreWebView2Environment? _environment;
-    private string SessionPath => Path.Combine(_dataDirectory, "session.json");
-    private string WebViewDataPath => Path.Combine(_dataDirectory, "Profile");
-    private string LocalVaultPath => Path.Combine(_dataDirectory, "vault-local.npvault");
-    private string MasterPasswordPath => Path.Combine(_dataDirectory, "vault-master.dpapi");
-    private string DeviceIdPath => Path.Combine(_dataDirectory, "sync-device.id");
-    private string SyncFolderPath => Path.Combine(_dataDirectory, "sync-folder.txt");
+    private CoreWebView2Environment? _privateEnvironment;
+    private string? _privateUserDataPath;
+    private string ProfileDataDirectory => BrowserProfileStore.GetDataDirectory(_dataDirectory, _activeBrowserProfile);
+    private string SessionPath => Path.Combine(ProfileDataDirectory, "session.json");
+    private string WebViewDataPath => Path.Combine(ProfileDataDirectory, "Profile");
+    private string LocalVaultPath => Path.Combine(ProfileDataDirectory, "vault-local.npvault");
+    private string MasterPasswordPath => Path.Combine(ProfileDataDirectory, "vault-master.dpapi");
     private bool _ready;
     private bool _initializing;
     private bool _gamerMode;
     private bool _adBlockEnabled = true;
-    private bool _adBlockIntegrationResolved;
-    private bool _adBlockFallbackActive;
-    private CoreWebView2BrowserExtension? _adBlockExtension;
     private bool _passwordAutosaveEnabled = true;
     private string? _masterPassword;
     private ContextMenu? _passwordSuggestionMenu;
-    private string? _syncDirectory;
-    private string _deviceId = "";
     private long _vaultChangeVersion;
     private bool _recovering;
     private bool _savePending;
@@ -70,15 +73,98 @@ public partial class MainWindow : Window
         _sessionTimer.Tick += async (_, _) => await SaveSessionAsync();
     }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        if (PresentationSource.FromVisual(this) is HwndSource source)
+            source.AddHook(WindowMessageHook);
+    }
+
+    private const int WmGetMinMaxInfo = 0x0024;
+    private const uint MonitorDefaultToNearest = 0x00000002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeMinMaxInfo
+    {
+        public NativePoint Reserved;
+        public NativePoint MaxSize;
+        public NativePoint MaxPosition;
+        public NativePoint MinTrackSize;
+        public NativePoint MaxTrackSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeMonitorInfo
+    {
+        public uint Size;
+        public NativeRect Monitor;
+        public NativeRect Work;
+        public uint Flags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref NativeMonitorInfo info);
+
+    private IntPtr WindowMessageHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message != WmGetMinMaxInfo || lParam == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        var monitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+        if (monitor == IntPtr.Zero)
+            return IntPtr.Zero;
+        var monitorInfo = new NativeMonitorInfo { Size = (uint)Marshal.SizeOf<NativeMonitorInfo>() };
+        if (!GetMonitorInfo(monitor, ref monitorInfo))
+            return IntPtr.Zero;
+
+        var minMax = Marshal.PtrToStructure<NativeMinMaxInfo>(lParam);
+        var bounds = _fullScreen ? monitorInfo.Monitor : monitorInfo.Work;
+        minMax.MaxPosition.X = bounds.Left - monitorInfo.Monitor.Left;
+        minMax.MaxPosition.Y = bounds.Top - monitorInfo.Monitor.Top;
+        minMax.MaxSize.X = bounds.Right - bounds.Left;
+        minMax.MaxSize.Y = bounds.Bottom - bounds.Top;
+        Marshal.StructureToPtr(minMax, lParam, fDeleteOld: false);
+        handled = true;
+        return IntPtr.Zero;
+    }
+
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
         _initializing = true;
         try
         {
             Directory.CreateDirectory(_dataDirectory);
+            CleanupStalePrivateProfiles();
+            _browserProfiles = BrowserProfileStore.Load(_profilesPath);
+            var activeProfileId = File.Exists(_activeProfilePath) ? File.ReadAllText(_activeProfilePath).Trim() : "default";
+            _activeBrowserProfile = _browserProfiles.FirstOrDefault(profile => string.Equals(profile.Id, activeProfileId, StringComparison.OrdinalIgnoreCase))
+                ?? _browserProfiles[0];
+            RefreshProfileButton();
             var previousSessionPath = Path.Combine(_previousDataDirectory, "session.json");
             var legacySessionPath = Path.Combine(_legacyDataDirectory, "session.json");
-            var sessionPath = File.Exists(SessionPath) ? SessionPath : File.Exists(previousSessionPath) ? previousSessionPath : legacySessionPath;
+            var sessionPath = File.Exists(SessionPath) ? SessionPath : _activeBrowserProfile.Id == "default"
+                ? File.Exists(previousSessionPath) ? previousSessionPath : legacySessionPath
+                : SessionPath;
             var session = await Task.Run(() => SessionStore.Load(sessionPath));
             _favorites = session.Favorites ?? [];
             _deletedFavorites = MergeTombstones(session.DeletedFavorites ?? []);
@@ -121,8 +207,6 @@ public partial class MainWindow : Window
                 ApplyGamerPriority();
             StatusText.Text = $"{_tabs.Count} aba(s) restaurada(s)";
             RequestSave();
-            if (_syncDirectory is not null && _masterPassword is not null)
-                _ = SyncVaultAsync(showStatus: false);
 
             _ = CheckForUpdatesAsync();
         }
@@ -134,7 +218,224 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CreateTab(string url, string title, bool select)
+    private void RefreshProfileButton()
+    {
+        if (ProfileButton is null)
+            return;
+        ProfileButton.Content = $"◉  {_activeBrowserProfile.Name}";
+        ProfileButton.ToolTip = $"Perfil atual: {_activeBrowserProfile.Name}. Cookies, histórico, favoritos e senhas ficam separados neste PC. Use o backup manual para levar favoritos e senhas a outro computador.";
+    }
+
+    private void ProfileButton_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu
+        {
+            PlacementTarget = ProfileButton,
+            Placement = PlacementMode.Bottom,
+            Background = new SolidColorBrush(Color.FromRgb(12, 27, 45)),
+            Foreground = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromRgb(29, 56, 85)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(5)
+        };
+
+        foreach (var profile in _browserProfiles)
+        {
+            var item = new MenuItem
+            {
+                Header = profile.Name,
+                IsCheckable = true,
+                IsChecked = profile.Id == _activeBrowserProfile.Id,
+                Foreground = Brushes.White,
+                Background = Brushes.Transparent,
+                Padding = new Thickness(12, 8, 32, 8)
+            };
+            item.Click += async (_, _) => await SwitchProfileAsync(profile);
+            menu.Items.Add(item);
+        }
+
+        menu.Items.Add(new Separator());
+        var create = new MenuItem { Header = "Criar perfil…", Foreground = Brushes.White, Padding = new Thickness(12, 8, 32, 8) };
+        create.Click += async (_, _) => await CreateBrowserProfileAsync();
+        menu.Items.Add(create);
+        if (_activeBrowserProfile.Id != "default")
+        {
+            var remove = new MenuItem { Header = $"Remover “{_activeBrowserProfile.Name}” deste PC…", Foreground = new SolidColorBrush(Color.FromRgb(255, 153, 162)), Padding = new Thickness(12, 8, 32, 8) };
+            remove.Click += async (_, _) => await RemoveCurrentBrowserProfileAsync();
+            menu.Items.Add(remove);
+        }
+        var syncInfo = new MenuItem
+        {
+            Header = "Cada perfil mantém seus dados separados neste PC",
+            IsEnabled = false,
+            Foreground = new SolidColorBrush(Color.FromRgb(153, 174, 195)),
+            Padding = new Thickness(12, 8, 32, 8)
+        };
+        menu.Items.Add(syncInfo);
+        ProfileButton.ContextMenu = menu;
+        menu.IsOpen = true;
+    }
+
+    private async Task CreateBrowserProfileAsync()
+    {
+        var name = PromptProfileName();
+        if (name is null)
+            return;
+        name = BrowserProfileStore.NormalizeName(name);
+        if (name.Length == 0)
+        {
+            MessageBox.Show(this, "Digite um nome para o perfil.", "Perfis", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        if (_browserProfiles.Any(profile => string.Equals(profile.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            MessageBox.Show(this, "Já existe um perfil com esse nome neste PC.", "Perfis", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var profile = new BrowserProfile { Id = Guid.NewGuid().ToString("N"), Name = name };
+        _browserProfiles.Add(profile);
+        BrowserProfileStore.Save(_profilesPath, _browserProfiles);
+        await SwitchProfileAsync(profile);
+    }
+
+    private string? PromptProfileName()
+    {
+        var dialog = new Window
+        {
+            Title = "Criar perfil do Neura Play",
+            Owner = this,
+            Width = 420,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            Background = new SolidColorBrush(Color.FromRgb(8, 19, 33)),
+            Foreground = new SolidColorBrush(Color.FromRgb(237, 244, 252)),
+            FontFamily = new FontFamily("Segoe UI")
+        };
+        var panel = new StackPanel { Margin = new Thickness(22) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Cada perfil tem seus próprios cookies, histórico, favoritos e senhas neste PC. Para levar favoritos e senhas a outro computador, exporte o backup do cofre e restaure no perfil escolhido.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(Color.FromRgb(171, 190, 208)),
+            Margin = new Thickness(0, 0, 0, 13)
+        });
+        var nameBox = new TextBox
+        {
+            MaxLength = 32,
+            Padding = new Thickness(10, 8, 10, 8),
+            FontSize = 14,
+            Background = new SolidColorBrush(Color.FromRgb(5, 11, 19)),
+            Foreground = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromRgb(38, 74, 108))
+        };
+        panel.Children.Add(nameBox);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+        buttons.Children.Add(new Button { Content = "Cancelar", Padding = new Thickness(13, 7, 13, 7), Margin = new Thickness(0, 0, 8, 0), IsCancel = true });
+        var create = new Button { Content = "Criar perfil", Padding = new Thickness(13, 7, 13, 7), IsDefault = true, Background = new SolidColorBrush(Color.FromRgb(25, 112, 201)), Foreground = Brushes.White };
+        create.Click += (_, _) => dialog.DialogResult = true;
+        buttons.Children.Add(create);
+        panel.Children.Add(buttons);
+        dialog.Content = panel;
+        nameBox.Focus();
+        return dialog.ShowDialog() == true ? nameBox.Text : null;
+    }
+
+    private async Task RemoveCurrentBrowserProfileAsync()
+    {
+        var profile = _activeBrowserProfile;
+        var result = MessageBox.Show(this,
+            $"Remover o perfil “{profile.Name}” e os dados locais dele deste PC? O cofre na nuvem não será apagado.",
+            "Remover perfil", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (result != MessageBoxResult.Yes)
+            return;
+
+        await SwitchProfileAsync(_browserProfiles.First(profileItem => profileItem.Id == "default"));
+        var directory = BrowserProfileStore.GetDataDirectory(_dataDirectory, profile);
+        if (Directory.Exists(directory))
+        {
+            try { Directory.Delete(directory, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                MessageBox.Show(this, $"O perfil saiu da lista, mas alguns arquivos ainda estão em uso: {ex.Message}", "Remover perfil", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+        _browserProfiles.RemoveAll(profileItem => profileItem.Id == profile.Id);
+        BrowserProfileStore.Save(_profilesPath, _browserProfiles);
+    }
+
+    private async Task SwitchProfileAsync(BrowserProfile profile)
+    {
+        if (_activeBrowserProfile.Id == profile.Id)
+            return;
+
+        _sessionTimer.Stop();
+        _savePending = true;
+        await SaveSessionAsync();
+        _ready = false;
+        _initializing = true;
+        _passwordSuggestionMenu?.SetCurrentValue(ContextMenu.IsOpenProperty, false);
+        await EndPrivateSessionAsync();
+        foreach (var tab in _tabs)
+            DisposeTabWebView(tab);
+        _tabs.Clear();
+        Tabs.Items.Clear();
+        BrowserSurface.Children.Clear();
+        _environment = null;
+        _adBlockStates.Clear();
+
+        _activeBrowserProfile = profile;
+        File.WriteAllText(_activeProfilePath, profile.Id, Encoding.UTF8);
+        Directory.CreateDirectory(ProfileDataDirectory);
+        _favorites = [];
+        _history = [];
+        _vaultPasswords = [];
+        _deletedFavorites = [];
+        _deletedPasswords = [];
+        _masterPassword = null;
+        _gamerMode = false;
+        _adBlockEnabled = true;
+        _passwordAutosaveEnabled = true;
+        _searchEngine = "Google";
+
+        var session = await Task.Run(() => SessionStore.Load(SessionPath));
+        _favorites = session.Favorites ?? [];
+        _deletedFavorites = MergeTombstones(session.DeletedFavorites ?? []);
+        _history = session.History ?? [];
+        _adBlockEnabled = session.AdBlockEnabled;
+        _passwordAutosaveEnabled = session.PasswordAutosaveEnabled;
+        _gamerMode = session.GamerMode;
+        _searchEngine = NormalizeSearchEngine(session.SearchEngine);
+        await LoadVaultStateAsync();
+        foreach (var savedTab in session.Tabs)
+            CreateTab(NormalizeSessionUrl(savedTab.Url), savedTab.Title, select: false);
+        if (_tabs.Count == 0)
+            CreateTab(StartPageUrl, "Nova aba", select: false);
+
+        Tabs.SelectedIndex = Math.Clamp(session.ActiveTabIndex, 0, _tabs.Count - 1);
+        RefreshProfileButton();
+        UpdateSearchEngineButton();
+        UpdateGamerButton();
+        UpdateAdBlockButton();
+        UpdatePasswordSaveButton();
+        RefreshFavoritesBar();
+        _environment = await CreateBrowserEnvironmentAsync();
+        _ready = true;
+        _initializing = false;
+        _sessionTimer.Start();
+        if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab activeTab)
+        {
+            ShowTab(activeTab);
+            await EnsureTabLoadedAsync(activeTab);
+        }
+        if (_gamerMode)
+            ApplyGamerPriority();
+        StatusText.Text = $"Perfil “{profile.Name}” · {_tabs.Count} aba(s)";
+        RequestSave();
+    }
+
+    private void CreateTab(string url, string title, bool select, bool isPrivate = false)
     {
         var titleBlock = new TextBlock
         {
@@ -157,6 +458,8 @@ public partial class MainWindow : Window
             ToolTip = "Fechar aba"
         };
         var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (isPrivate)
+            header.Children.Add(new TextBlock { Text = "◉", Foreground = new SolidColorBrush(Color.FromRgb(103, 198, 255)), FontSize = 12, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Guia anônima" });
         header.Children.Add(titleBlock);
         header.Children.Add(closeButton);
 
@@ -167,7 +470,8 @@ public partial class MainWindow : Window
             Surface = surface,
             TitleBlock = titleBlock,
             Url = string.IsNullOrWhiteSpace(url) ? StartPageUrl : url,
-            Title = string.IsNullOrWhiteSpace(title) ? "Nova aba" : title
+            Title = string.IsNullOrWhiteSpace(title) ? "Nova aba" : title,
+            IsPrivate = isPrivate
         };
         tab.Item.Tag = tab;
         closeButton.Click += (_, _) => CloseTab(tab);
@@ -184,6 +488,7 @@ public partial class MainWindow : Window
         if (index < 0)
             return;
 
+        tab.IsClosed = true;
         DisposeTabWebView(tab);
         _tabs.RemoveAt(index);
         Tabs.Items.Remove(tab.Item);
@@ -196,6 +501,8 @@ public partial class MainWindow : Window
             Tabs.SelectedIndex = Math.Clamp(index - 1, 0, _tabs.Count - 1);
         }
         RequestSave();
+        if (tab.IsPrivate && !_tabs.Any(item => item.IsPrivate))
+            _ = EndPrivateSessionAsync();
     }
 
     private async void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -216,15 +523,16 @@ public partial class MainWindow : Window
         BrowserSurface.Children.Add(tab.Surface);
         UpdateAddressBar(tab);
         var displayTitle = tab.IsHistoryPage ? "Histórico" : tab.IsFavoritesPage ? "Favoritos" : tab.IsStartPage ? "Painel Neura Play" : tab.Title;
-        Title = tab.IsInternalPage ? "Neura Play" : $"{displayTitle} — Neura Play";
-        CaptionTitle.Text = displayTitle;
+        var modePrefix = tab.IsPrivate ? "Anônima · " : "";
+        Title = tab.IsInternalPage ? $"{modePrefix}Neura Play" : $"{modePrefix}{displayTitle} — Neura Play";
+        CaptionTitle.Text = modePrefix + displayTitle;
         UpdateFavoriteButton(tab);
         UpdatePasswordFillButton();
     }
 
     private async Task EnsureTabLoadedAsync(BrowserTab tab)
     {
-        if (tab.WebView is not null || tab.IsLoading || _environment is null)
+        if (tab.WebView is not null || tab.IsLoading || (!tab.IsPrivate && _environment is null))
             return;
 
         tab.IsLoading = true;
@@ -235,25 +543,36 @@ public partial class MainWindow : Window
         tab.Surface.Children.Add(view);
         try
         {
-            await view.EnsureCoreWebView2Async(_environment);
+            var environment = tab.IsPrivate ? await EnsurePrivateEnvironmentAsync() : _environment!;
+            if (tab.IsClosed)
+            {
+                if (tab.IsPrivate && !_tabs.Any(item => item.IsPrivate))
+                    await EndPrivateSessionAsync();
+                return;
+            }
+            await view.EnsureCoreWebView2Async(environment);
+            if (tab.IsClosed)
+                return;
             view.CoreWebView2.Settings.IsZoomControlEnabled = true;
             view.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled = true;
             view.CoreWebView2.Settings.IsWebMessageEnabled = true;
-            view.CoreWebView2.Settings.IsPasswordAutosaveEnabled = _passwordAutosaveEnabled;
-            view.CoreWebView2.Settings.IsGeneralAutofillEnabled = true;
-            await ConfigureAdBlockingAsync(view.CoreWebView2);
+            view.CoreWebView2.Settings.IsPasswordAutosaveEnabled = !tab.IsPrivate && _passwordAutosaveEnabled;
+            view.CoreWebView2.Settings.IsGeneralAutofillEnabled = !tab.IsPrivate;
+            await ConfigureAdBlockingAsync(view.CoreWebView2, GetWebViewDataPath(tab));
+            if (tab.IsClosed)
+                return;
             view.CoreWebView2.DocumentTitleChanged += (_, _) => UpdateTabTitle(tab, view.CoreWebView2.DocumentTitle);
             view.CoreWebView2.SourceChanged += (_, _) => OnSourceChanged(tab, view.CoreWebView2.Source);
             view.CoreWebView2.NavigationStarting += (_, args) => OnNavigationStarting(tab, args);
             view.CoreWebView2.NavigationCompleted += (_, args) => OnNavigationCompleted(tab, args);
             view.CoreWebView2.WebMessageReceived += (_, args) => OnWebMessageReceived(tab, args);
-            view.CoreWebView2.NewWindowRequested += (_, args) => OnNewWindowRequested(args);
+            view.CoreWebView2.NewWindowRequested += (_, args) => OnNewWindowRequested(tab, args);
             view.CoreWebView2.ProcessFailed += (_, args) => OnProcessFailed(tab, args);
 
             if (tab.IsStartPage)
             {
                 tab.LastInternalUrl = StartPageUrl;
-                view.CoreWebView2.NavigateToString(CreateStartPageHtml());
+                view.CoreWebView2.NavigateToString(tab.IsPrivate ? CreatePrivateStartPageHtml() : CreateStartPageHtml());
             }
             else if (tab.IsHistoryPage)
             {
@@ -310,6 +629,8 @@ public partial class MainWindow : Window
 
     private void OnWebMessageReceived(BrowserTab tab, CoreWebView2WebMessageReceivedEventArgs args)
     {
+        if (tab.IsPrivate)
+            return;
         if (tab.IsHistoryPage && string.Equals(args.WebMessageAsJson, "\"clear-history\"", StringComparison.Ordinal))
         {
             ClearHistoryFromPage();
@@ -350,7 +671,7 @@ public partial class MainWindow : Window
     private async Task InstallPasswordSuggestionListenerAsync(BrowserTab tab)
     {
         var webView = tab.WebView;
-        if (webView is null || GetHttpsOrigin(webView.CoreWebView2.Source) is null)
+        if (tab.IsPrivate || webView is null || GetHttpsOrigin(webView.CoreWebView2.Source) is null)
             return;
         try { await webView.CoreWebView2.ExecuteScriptAsync(PasswordFocusListenerScript); }
         catch (Exception) { /* The page may have navigated or closed while the listener was being installed. */ }
@@ -362,6 +683,11 @@ public partial class MainWindow : Window
     {
         if (Tabs.SelectedItem is not TabItem selected || selected.Tag is not BrowserTab tab)
             return;
+        if (tab.IsPrivate)
+        {
+            StatusText.Text = "O Cofre de senhas fica indisponível em guias anônimas";
+            return;
+        }
         var origin = GetHttpsOrigin(tab.WebView?.CoreWebView2.Source ?? tab.Url);
         if (origin is null)
         {
@@ -460,6 +786,12 @@ public partial class MainWindow : Window
         if (PasswordFillButton is null)
             return;
         var tab = (Tabs.SelectedItem as TabItem)?.Tag as BrowserTab;
+        if (tab?.IsPrivate == true)
+        {
+            PasswordFillButton.IsEnabled = false;
+            PasswordFillButton.ToolTip = "Cofre de senhas indisponível em guia anônima";
+            return;
+        }
         var origin = GetHttpsOrigin(tab?.WebView?.CoreWebView2.Source ?? tab?.Url);
         if (origin is null)
         {
@@ -476,7 +808,7 @@ public partial class MainWindow : Window
             : vaultAvailable ? "Desbloquear e procurar senhas deste site no Cofre Neura" : "Nenhuma senha salva para este site";
     }
 
-    private bool HasVaultToUnlock() => _vaultPasswords.Count > 0 || File.Exists(LocalVaultPath) || !string.IsNullOrWhiteSpace(_syncDirectory);
+    private bool HasVaultToUnlock() => _vaultPasswords.Count > 0 || File.Exists(LocalVaultPath);
 
     private List<VaultCredential> FindVaultCredentialsForOrigin(string origin) => _vaultPasswords
         .Where(item => string.Equals(GetHttpsOrigin(item.Site), origin, StringComparison.OrdinalIgnoreCase))
@@ -596,11 +928,11 @@ public partial class MainWindow : Window
         RequestSave();
     }
 
-    private void OnNewWindowRequested(CoreWebView2NewWindowRequestedEventArgs args)
+    private void OnNewWindowRequested(BrowserTab sourceTab, CoreWebView2NewWindowRequestedEventArgs args)
     {
         args.Handled = true;
         if (!string.IsNullOrWhiteSpace(args.Uri))
-            CreateTab(args.Uri, "Carregando…", select: true);
+            CreateTab(args.Uri, sourceTab.IsPrivate ? "Anônima" : "Carregando…", select: true, isPrivate: sourceTab.IsPrivate);
     }
 
     private void OnProcessFailed(BrowserTab tab, CoreWebView2ProcessFailedEventArgs args)
@@ -658,6 +990,13 @@ public partial class MainWindow : Window
             foreach (var tab in _tabs)
                 DisposeTabWebView(tab);
 
+            _privateEnvironment = null;
+            foreach (var state in _adBlockStates.Values)
+            {
+                state.Extension = null;
+                state.Resolved = false;
+                state.FallbackActive = false;
+            }
             _environment = await CreateBrowserEnvironmentAsync();
             if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab activeTab)
                 await EnsureTabLoadedAsync(activeTab);
@@ -726,8 +1065,9 @@ public partial class MainWindow : Window
         tab.Item.ToolTip = title;
         if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
         {
-            Title = tab.IsInternalPage ? "Neura Play" : $"{title} — Neura Play";
-            CaptionTitle.Text = title;
+            var modePrefix = tab.IsPrivate ? "Anônima · " : "";
+            Title = tab.IsInternalPage ? $"{modePrefix}Neura Play" : $"{modePrefix}{title} — Neura Play";
+            CaptionTitle.Text = modePrefix + title;
         }
         RequestSave();
     }
@@ -744,6 +1084,12 @@ public partial class MainWindow : Window
 
     private void NewTab_Click(object sender, RoutedEventArgs e) => CreateTab(StartPageUrl, "Nova aba", select: true);
 
+    private void NewPrivateTab_Click(object sender, RoutedEventArgs e)
+    {
+        CreateTab(StartPageUrl, "Anônima", select: true, isPrivate: true);
+        StatusText.Text = "Guia anônima: dados temporários serão apagados ao fechar todas as guias anônimas";
+    }
+
     private void Home_Click(object sender, RoutedEventArgs e)
     {
         if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab tab)
@@ -753,19 +1099,27 @@ public partial class MainWindow : Window
             tab.Title = "Painel Neura Play";
             tab.TitleBlock.Text = tab.Title;
             tab.Item.ToolTip = tab.Title;
-            Title = "Neura Play";
-            CaptionTitle.Text = tab.Title;
+            Title = tab.IsPrivate ? "Anônima · Neura Play" : "Neura Play";
+            CaptionTitle.Text = (tab.IsPrivate ? "Anônima · " : "") + tab.Title;
             if (tab.WebView is null)
                 _ = EnsureTabLoadedAsync(tab);
             else
-                tab.WebView.CoreWebView2.NavigateToString(CreateStartPageHtml());
+                tab.WebView.CoreWebView2.NavigateToString(tab.IsPrivate ? CreatePrivateStartPageHtml() : CreateStartPageHtml());
             UpdateAddressBar(tab);
             UpdateFavoriteButton(tab);
             RequestSave();
         }
     }
 
-    private void History_Click(object sender, RoutedEventArgs e) => OpenInternalPage(HistoryPageUrl, "Histórico", CreateHistoryPageHtml());
+    private void History_Click(object sender, RoutedEventArgs e)
+    {
+        if ((Tabs.SelectedItem as TabItem)?.Tag is BrowserTab { IsPrivate: true })
+        {
+            StatusText.Text = "O histórico fica indisponível em guias anônimas";
+            return;
+        }
+        OpenInternalPage(HistoryPageUrl, "Histórico", CreateHistoryPageHtml());
+    }
 
     private void Favorites_Click(object sender, RoutedEventArgs e) => OpenInternalPage(FavoritesPageUrl, "Favoritos", CreateFavoritesPageHtml());
 
@@ -778,8 +1132,8 @@ public partial class MainWindow : Window
         tab.Title = title;
         tab.TitleBlock.Text = title;
         tab.Item.ToolTip = title;
-        Title = "Neura Play";
-        CaptionTitle.Text = title;
+        Title = tab.IsPrivate ? $"Anônima · {title} — Neura Play" : "Neura Play";
+        CaptionTitle.Text = (tab.IsPrivate ? "Anônima · " : "") + title;
         UpdateAddressBar(tab);
         UpdateFavoriteButton(tab);
         if (tab.WebView is null)
@@ -816,6 +1170,11 @@ public partial class MainWindow : Window
             StatusText.Text = "Abra uma página para adicioná-la aos favoritos";
             return;
         }
+        if (tab.IsPrivate)
+        {
+            StatusText.Text = "Favoritos não podem ser alterados em uma guia anônima";
+            return;
+        }
 
         var favorite = _favorites.FirstOrDefault(item => string.Equals(item.Url, tab.Url, StringComparison.OrdinalIgnoreCase));
         if (favorite is not null)
@@ -836,13 +1195,21 @@ public partial class MainWindow : Window
             tab.WebView.CoreWebView2.NavigateToString(CreateFavoritesPageHtml());
         _vaultChangeVersion++;
         RequestSave();
-        QueueCloudSync();
+        QueueVaultSave();
     }
 
     private void UpdateFavoriteButton(BrowserTab tab)
     {
         if (!ReferenceEquals(Tabs.SelectedItem, tab.Item))
             return;
+        if (tab.IsPrivate)
+        {
+            FavoriteButton.Content = "☆";
+            FavoriteButton.IsEnabled = false;
+            FavoriteButton.ToolTip = "Favoritos ficam indisponíveis em guias anônimas";
+            return;
+        }
+        FavoriteButton.IsEnabled = true;
         var isFavorite = IsWebAddress(tab.Url) && _favorites.Any(item => string.Equals(item.Url, tab.Url, StringComparison.OrdinalIgnoreCase));
         FavoriteButton.Content = isFavorite ? "★" : "☆";
         FavoriteButton.Foreground = isFavorite ? new SolidColorBrush(Color.FromRgb(103, 198, 255)) : new SolidColorBrush(Color.FromRgb(139, 166, 192));
@@ -873,7 +1240,7 @@ public partial class MainWindow : Window
 
     private void AddHistoryEntry(BrowserTab tab)
     {
-        if (!IsWebAddress(tab.Url))
+        if (tab.IsPrivate || !IsWebAddress(tab.Url))
             return;
         var title = tab.WebView?.CoreWebView2.DocumentTitle;
         _history.Insert(0, new HistoryEntry
@@ -892,40 +1259,24 @@ public partial class MainWindow : Window
     private async void AdBlock_Click(object sender, RoutedEventArgs e)
     {
         _adBlockEnabled = !_adBlockEnabled;
-
-        if (!_adBlockIntegrationResolved)
+        foreach (var tab in _tabs.Where(item => item.WebView is not null))
         {
-            UpdateAdBlockButton();
-            StatusText.Text = "Preparando os filtros de anúncios…";
-            RequestSave();
-            return;
-        }
-
-        if (_adBlockExtension is not null)
-        {
-            try
+            var dataPath = GetWebViewDataPath(tab);
+            if (!_adBlockStates.TryGetValue(dataPath, out var state))
+                continue;
+            if (state.Extension is not null)
             {
-                await _adBlockExtension.EnableAsync(_adBlockEnabled);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                Debug.WriteLine($"Não foi possível alternar o bloqueador avançado: {ex}");
-                _adBlockExtension = null;
-                _adBlockFallbackActive = true;
-                foreach (var tab in _tabs)
+                try { await state.Extension.EnableAsync(_adBlockEnabled); }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
-                    if (tab.WebView is not null)
-                        ConfigureAdBlocking(tab.WebView.CoreWebView2, _adBlockEnabled);
+                    Debug.WriteLine($"Não foi possível alternar o bloqueador avançado: {ex}");
+                    state.Extension = null;
+                    state.FallbackActive = true;
+                    ConfigureAdBlocking(tab.WebView!.CoreWebView2, _adBlockEnabled);
                 }
             }
-        }
-        else if (_adBlockFallbackActive)
-        {
-            foreach (var tab in _tabs)
-            {
-                if (tab.WebView is not null)
-                    ConfigureAdBlocking(tab.WebView.CoreWebView2, _adBlockEnabled);
-            }
+            else if (state.FallbackActive)
+                ConfigureAdBlocking(tab.WebView!.CoreWebView2, _adBlockEnabled);
         }
 
         UpdateAdBlockButton();
@@ -935,16 +1286,97 @@ public partial class MainWindow : Window
         RequestSave();
     }
 
-    private async Task ConfigureAdBlockingAsync(CoreWebView2 core)
+    private string GetWebViewDataPath(BrowserTab tab) => tab.IsPrivate
+        ? _privateUserDataPath ?? throw new InvalidOperationException("O perfil temporário ainda não foi criado.")
+        : WebViewDataPath;
+
+    private async Task<CoreWebView2Environment> EnsurePrivateEnvironmentAsync()
     {
+        if (_privateEnvironment is not null)
+            return _privateEnvironment;
+
+        Directory.CreateDirectory(PrivateSessionsPath);
+        if (_privateUserDataPath is null)
+        {
+            _privateUserDataPath = Path.Combine(PrivateSessionsPath, Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_privateUserDataPath);
+            var owner = Process.GetCurrentProcess();
+            var marker = $"{owner.Id}|{owner.StartTime.ToUniversalTime().Ticks}";
+            await File.WriteAllTextAsync(Path.Combine(_privateUserDataPath, ".neura-owner"), marker, Encoding.UTF8);
+        }
+
+        _privateEnvironment = await CreateBrowserEnvironmentAsync(_privateUserDataPath);
+        if (_gamerMode)
+            ApplyGamerPriority();
+        return _privateEnvironment;
+    }
+
+    private void CleanupStalePrivateProfiles()
+    {
+        if (!Directory.Exists(PrivateSessionsPath))
+            return;
+
+        foreach (var directory in Directory.EnumerateDirectories(PrivateSessionsPath))
+        {
+            var markerPath = Path.Combine(directory, ".neura-owner");
+            var ownedByRunningProcess = false;
+            try
+            {
+                var parts = File.ReadAllText(markerPath).Split('|');
+                if (parts.Length == 2 && int.TryParse(parts[0], out var processId) && long.TryParse(parts[1], out var startTicks))
+                {
+                    using var owner = Process.GetProcessById(processId);
+                    ownedByRunningProcess = owner.StartTime.ToUniversalTime().Ticks == startTicks;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+
+            if (!ownedByRunningProcess)
+                TryDeletePrivateDirectory(directory);
+        }
+    }
+
+    private async Task EndPrivateSessionAsync()
+    {
+        var directory = _privateUserDataPath;
+        _privateUserDataPath = null;
+        _privateEnvironment = null;
+        if (directory is null)
+            return;
+
+        _adBlockStates.Remove(directory);
+        await Task.Delay(400);
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            if (TryDeletePrivateDirectory(directory))
+                return;
+            await Task.Delay(500);
+        }
+    }
+
+    private static bool TryDeletePrivateDirectory(string directory)
+    {
+        try
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private async Task ConfigureAdBlockingAsync(CoreWebView2 core, string dataPath)
+    {
+        if (!_adBlockStates.TryGetValue(dataPath, out var state))
+            _adBlockStates[dataPath] = state = new AdBlockProfileState();
         await _adBlockExtensionLock.WaitAsync();
         try
         {
-            if (_adBlockExtension is not null)
+            if (state.Extension is not null)
                 return;
-            if (_adBlockIntegrationResolved)
+            if (state.Resolved)
             {
-                if (_adBlockFallbackActive)
+                if (state.FallbackActive)
                     ConfigureAdBlocking(core, _adBlockEnabled);
                 return;
             }
@@ -962,17 +1394,17 @@ public partial class MainWindow : Window
                 }
                 extension ??= await core.Profile.AddBrowserExtensionAsync(extensionPath);
                 await extension.EnableAsync(_adBlockEnabled);
-                _adBlockExtension = extension;
-                _adBlockIntegrationResolved = true;
-                _adBlockFallbackActive = false;
+                state.Extension = extension;
+                state.Resolved = true;
+                state.FallbackActive = false;
                 UpdateAdBlockButton();
                 StatusText.Text = _adBlockEnabled ? "uBlock Origin Lite ativo" : "Bloqueio de anúncios desligado";
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 Debug.WriteLine($"O filtro avançado não ficou disponível: {ex}");
-                _adBlockIntegrationResolved = true;
-                _adBlockFallbackActive = true;
+                state.Resolved = true;
+                state.FallbackActive = true;
                 ConfigureAdBlocking(core, _adBlockEnabled);
                 UpdateAdBlockButton();
                 StatusText.Text = "Filtro avançado indisponível; usando a lista local básica";
@@ -984,10 +1416,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task<CoreWebView2Environment> CreateBrowserEnvironmentAsync()
+    private async Task<CoreWebView2Environment> CreateBrowserEnvironmentAsync(string? dataPath = null)
     {
         var options = new CoreWebView2EnvironmentOptions { AreBrowserExtensionsEnabled = true };
-        return await CoreWebView2Environment.CreateAsync(null, WebViewDataPath, options);
+        return await CoreWebView2Environment.CreateAsync(null, dataPath ?? WebViewDataPath, options);
     }
 
     private static void ConfigureAdBlocking(CoreWebView2 core, bool enabled)
@@ -1014,24 +1446,29 @@ public partial class MainWindow : Window
 
     private void UpdateAdBlockButton()
     {
+        var activeTab = (Tabs.SelectedItem as TabItem)?.Tag as BrowserTab;
+        var activeDataPath = activeTab?.IsPrivate == true ? _privateUserDataPath : WebViewDataPath;
+        var state = activeDataPath is not null && _adBlockStates.TryGetValue(activeDataPath, out var profileState)
+            ? profileState
+            : null;
         AdBlockLabel.Text = _adBlockEnabled ? "Bloqueador: ON" : "Bloqueador: OFF";
         AdBlockLabel.Foreground = _adBlockEnabled
             ? new SolidColorBrush(Color.FromRgb(112, 210, 163))
             : new SolidColorBrush(Color.FromRgb(184, 201, 218));
-        AdBlockDescription.Text = !_adBlockIntegrationResolved
+        AdBlockDescription.Text = state?.Resolved != true
             ? "Carregando listas de anúncios…"
-            : _adBlockExtension is not null
+            : state.Extension is not null
                 ? _adBlockEnabled ? "Filtros uBlock Lite e EasyList ativos." : "Filtros de anúncios pausados."
                 : _adBlockEnabled ? "Lista local básica ativa (modo compatível)." : "Anúncios serão carregados normalmente.";
-        AdBlockButton.ToolTip = _adBlockExtension is not null
+        AdBlockButton.ToolTip = state?.Extension is not null
             ? "Bloqueio integrado com uBlock Origin Lite, EasyList, EasyPrivacy e regras de privacidade. As listas acompanham os lançamentos do Neura Play. Anúncios servidos pelo próprio site ainda podem passar; vídeos de recompensa podem ser afetados."
             : "Ative ou desative o bloqueio básico local. Alguns anúncios integrados ao site ainda podem aparecer; vídeos de recompensa podem ser afetados.";
     }
 
-    private void QueueCloudSync()
+    private void QueueVaultSave()
     {
         if (_masterPassword is not null)
-            _ = SyncVaultAsync(showStatus: false);
+            _ = SaveVaultLocallyAsync(showStatus: false);
     }
 
     private void PasswordAutosave_Click(object sender, RoutedEventArgs e)
@@ -1040,7 +1477,7 @@ public partial class MainWindow : Window
         foreach (var tab in _tabs)
         {
             if (tab.WebView is not null)
-                tab.WebView.CoreWebView2.Settings.IsPasswordAutosaveEnabled = _passwordAutosaveEnabled;
+                tab.WebView.CoreWebView2.Settings.IsPasswordAutosaveEnabled = !tab.IsPrivate && _passwordAutosaveEnabled;
         }
         UpdatePasswordSaveButton();
         StatusText.Text = _passwordAutosaveEnabled
@@ -1059,21 +1496,6 @@ public partial class MainWindow : Window
 
     private async Task LoadVaultStateAsync()
     {
-        _deviceId = File.Exists(DeviceIdPath) ? File.ReadAllText(DeviceIdPath).Trim() : Guid.NewGuid().ToString("N");
-        if (!Guid.TryParseExact(_deviceId, "N", out _))
-        {
-            _deviceId = Guid.NewGuid().ToString("N");
-            File.WriteAllText(DeviceIdPath, _deviceId, Encoding.UTF8);
-        }
-        else if (!File.Exists(DeviceIdPath))
-            File.WriteAllText(DeviceIdPath, _deviceId, Encoding.UTF8);
-
-        if (File.Exists(SyncFolderPath))
-        {
-            var folder = File.ReadAllText(SyncFolderPath).Trim();
-            if (folder.Length > 0)
-                _syncDirectory = folder;
-        }
 
         try
         {
@@ -1088,7 +1510,7 @@ public partial class MainWindow : Window
         {
             _masterPassword = null;
             _vaultPasswords = [];
-            StatusText.Text = "Cofre local bloqueado ou danificado; use Sincronizar Google Drive para desbloquear";
+            StatusText.Text = "Cofre local bloqueado ou danificado; verifique a senha mestra ou restaure um backup";
         }
     }
 
@@ -1109,7 +1531,7 @@ public partial class MainWindow : Window
         try
         {
             protectedBytes = CloudVaultStore.ProtectForCurrentWindowsUser(plainBytes);
-            Directory.CreateDirectory(_dataDirectory);
+            Directory.CreateDirectory(ProfileDataDirectory);
             File.WriteAllBytes(MasterPasswordPath, protectedBytes);
         }
         finally
@@ -1137,8 +1559,8 @@ public partial class MainWindow : Window
         panel.Children.Add(new TextBlock
         {
             Text = creating
-                ? "Crie uma senha mestra de pelo menos 12 caracteres. Use a mesma nos outros PCs. Se esquecê-la, o cofre criptografado não poderá ser recuperado."
-                : "Digite a senha mestra do cofre. É a mesma senha nos outros PCs; ela não é enviada ao Drive.",
+                ? "Crie uma senha mestra de pelo menos 12 caracteres. Guarde-a em um local seguro. Se esquecê-la, o cofre e os backups não poderão ser recuperados."
+                : "Digite a senha mestra que protege o cofre neste perfil.",
             TextWrapping = TextWrapping.Wrap,
             Foreground = new SolidColorBrush(Color.FromRgb(171, 190, 208)),
             Margin = new Thickness(0, 0, 0, 15)
@@ -1183,10 +1605,9 @@ public partial class MainWindow : Window
     private async Task<bool> EnsureVaultUnlockedAsync()
     {
         if (!string.IsNullOrEmpty(_masterPassword))
-            return true;
+            return File.Exists(LocalVaultPath) || await SaveVaultLocallyAsync(showStatus: true);
 
-        var cloudFiles = GetCloudVaultFiles();
-        var hasExistingVault = File.Exists(LocalVaultPath) || cloudFiles.Count > 0;
+        var hasExistingVault = File.Exists(LocalVaultPath);
         var password = PromptVaultMasterPassword(creating: !hasExistingVault);
         if (password is null)
             return false;
@@ -1194,23 +1615,13 @@ public partial class MainWindow : Window
         CloudVaultPayload? verifiedPayload = null;
         if (hasExistingVault)
         {
-            var candidates = new List<string>();
-            if (File.Exists(LocalVaultPath)) candidates.Add(LocalVaultPath);
-            candidates.AddRange(cloudFiles);
-            foreach (var path in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+            try
             {
-                try
-                {
-                    verifiedPayload = await CloudVaultStore.LoadAsync(path, password);
-                    break;
-                }
-                catch (CryptographicException) { }
-                catch (InvalidDataException) { }
-                catch (JsonException) { }
+                verifiedPayload = await CloudVaultStore.LoadAsync(LocalVaultPath, password);
             }
-            if (verifiedPayload is null)
+            catch (Exception ex) when (ex is CryptographicException or InvalidDataException or JsonException or IOException)
             {
-                MessageBox.Show(this, "A senha mestra não abriu nenhum cofre encontrado. Confira a senha ou verifique se o Drive terminou de sincronizar.", "Cofre bloqueado", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, "A senha mestra não abriu o cofre local. Confira a senha ou use Restaurar backup.", "Cofre bloqueado", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return false;
             }
         }
@@ -1235,6 +1646,8 @@ public partial class MainWindow : Window
             {
                 MergeVaultPayload(verifiedPayload);
             }
+            if (!File.Exists(LocalVaultPath))
+                await SaveVaultLocallyAsync(showStatus: false);
             return true;
         }
         catch (Exception ex) when (ex is IOException or CryptographicException or InvalidDataException or Win32Exception or JsonException)
@@ -1245,84 +1658,38 @@ public partial class MainWindow : Window
         }
     }
 
-    private List<string> GetCloudVaultFiles()
+    private CloudVaultPayload CreateCurrentVaultPayload() => new()
     {
-        if (_syncDirectory is null || !Directory.Exists(_syncDirectory))
-            return [];
-        return Directory.EnumerateFiles(_syncDirectory, "NeuraPlay-*.npvault", SearchOption.TopDirectoryOnly).ToList();
-    }
+        DeviceId = _activeBrowserProfile.Id,
+        Favorites = _favorites.ToList(),
+        Passwords = _vaultPasswords.ToList(),
+        DeletedFavorites = _deletedFavorites.ToList(),
+        DeletedPasswords = _deletedPasswords.ToList()
+    };
 
-    private void CloudSync_Click(object sender, RoutedEventArgs e) => _ = ConfigureAndSyncVaultAsync();
-
-    private async Task ConfigureAndSyncVaultAsync()
+    private async Task<bool> SaveVaultLocallyAsync(bool showStatus)
     {
-        if (_syncDirectory is null || !Directory.Exists(_syncDirectory))
-        {
-            var dialog = new OpenFolderDialog
-            {
-                Title = "Escolha uma pasta dentro do Google Drive para computador",
-                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                Multiselect = false
-            };
-            if (dialog.ShowDialog(this) != true)
-                return;
-            _syncDirectory = dialog.FolderName;
-            if (string.IsNullOrWhiteSpace(_syncDirectory) || !Directory.Exists(_syncDirectory))
-            {
-                _syncDirectory = null;
-                MessageBox.Show(this, "Escolha uma pasta que já exista dentro do Google Drive para computador.", "Pasta de sincronização", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-            await File.WriteAllTextAsync(SyncFolderPath, _syncDirectory, Encoding.UTF8);
-        }
-
-        if (!await EnsureVaultUnlockedAsync())
-            return;
-        await SyncVaultAsync(showStatus: true);
-    }
-
-    private async Task SyncVaultAsync(bool showStatus)
-    {
-        if (string.IsNullOrEmpty(_masterPassword))
-            return;
-
-        await _vaultSyncLock.WaitAsync();
+        await _vaultSaveLock.WaitAsync();
         try
         {
-            if (_syncDirectory is not null && !Directory.Exists(_syncDirectory))
-                throw new DirectoryNotFoundException("A pasta do Google Drive não está disponível. Verifique se o Drive para computador está conectado.");
+            var profileId = _activeBrowserProfile.Id;
+            var vaultPath = LocalVaultPath;
+            var masterPassword = _masterPassword;
+            if (string.IsNullOrEmpty(masterPassword))
+                return false;
 
             while (true)
             {
+                if (!string.Equals(profileId, _activeBrowserProfile.Id, StringComparison.OrdinalIgnoreCase))
+                    return true;
                 var changeVersion = _vaultChangeVersion;
-                var payloads = new List<CloudVaultPayload>
-                {
-                    new()
-                    {
-                        DeviceId = _deviceId,
-                        Favorites = _favorites.ToList(),
-                        Passwords = _vaultPasswords.ToList(),
-                        DeletedFavorites = _deletedFavorites.ToList(),
-                        DeletedPasswords = _deletedPasswords.ToList()
-                    }
-                };
-                var sources = new List<string>();
-                if (File.Exists(LocalVaultPath)) sources.Add(LocalVaultPath);
-                sources.AddRange(GetCloudVaultFiles());
-
-                foreach (var source in sources.Distinct(StringComparer.OrdinalIgnoreCase))
-                    payloads.Add(await CloudVaultStore.LoadAsync(source, _masterPassword));
-
-                var merged = CloudVaultStore.MergePayloads(_deviceId, payloads);
-                await CloudVaultStore.SaveAsync(LocalVaultPath, merged, _masterPassword);
-                if (_syncDirectory is not null)
-                {
-                    var remotePath = Path.Combine(_syncDirectory, $"NeuraPlay-{_deviceId}.npvault");
-                    await CloudVaultStore.SaveAsync(remotePath, merged, _masterPassword);
-                }
-
-                // If the user changed data while encryption or Drive I/O was in progress,
-                // take a fresh snapshot before publishing the merged state.
+                var payloads = new List<CloudVaultPayload> { CreateCurrentVaultPayload() };
+                if (File.Exists(vaultPath))
+                    payloads.Add(await CloudVaultStore.LoadAsync(vaultPath, masterPassword));
+                var merged = CloudVaultStore.MergePayloads(profileId, payloads);
+                await CloudVaultStore.SaveAsync(vaultPath, merged, masterPassword);
+                if (!string.Equals(profileId, _activeBrowserProfile.Id, StringComparison.OrdinalIgnoreCase))
+                    return true;
                 if (changeVersion != _vaultChangeVersion)
                     continue;
 
@@ -1339,34 +1706,25 @@ public partial class MainWindow : Window
                     RequestSave();
                 }
                 if (showStatus)
-                    StatusText.Text = _syncDirectory is null
-                        ? $"Cofre local salvo · {merged.Passwords.Count} senhas"
-                        : $"Cofre criptografado gravado na pasta Drive · {merged.Favorites.Count} favoritos, {merged.Passwords.Count} senhas";
-                break;
+                    StatusText.Text = $"Cofre local salvo · {_favorites.Count} favoritos · {_vaultPasswords.Count} senhas";
+                return true;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException or JsonException or Win32Exception)
         {
             if (showStatus)
-                StatusText.Text = $"Falha ao sincronizar o cofre: {ex.Message}";
+                StatusText.Text = $"Falha ao salvar o cofre local: {ex.Message}";
+            return false;
         }
         finally
         {
-            _vaultSyncLock.Release();
+            _vaultSaveLock.Release();
         }
     }
 
-    private static List<FavoriteEntry> MergeFavorites(params IEnumerable<FavoriteEntry>[] lists) => lists
-        .SelectMany(list => list)
-        .Where(item => !string.IsNullOrWhiteSpace(item.Url))
-        .GroupBy(item => item.Url.Trim(), StringComparer.OrdinalIgnoreCase)
-        .Select(group => group.OrderByDescending(item => item.AddedAt).First())
-        .OrderByDescending(item => item.AddedAt)
-        .ToList();
-
     private void MergeVaultPayload(CloudVaultPayload payload)
     {
-        var merged = CloudVaultStore.MergePayloads(_deviceId, [new CloudVaultPayload
+        var merged = CloudVaultStore.MergePayloads(_activeBrowserProfile.Id, [new CloudVaultPayload
         {
             Favorites = _favorites.ToList(),
             Passwords = _vaultPasswords.ToList(),
@@ -1404,11 +1762,162 @@ public partial class MainWindow : Window
 
     private async void Vault_Click(object sender, RoutedEventArgs e)
     {
+        if (await EnsureVaultUnlockedAsync())
+            ShowVaultWindow();
+    }
+
+    private async void ExportVaultBackup_Click(object sender, RoutedEventArgs e) => await ExportVaultBackupAsync(this);
+    private async void RestoreVaultBackup_Click(object sender, RoutedEventArgs e) => await RestoreVaultBackupAsync(this);
+
+    private async Task ExportVaultBackupAsync(Window owner)
+    {
         if (!await EnsureVaultUnlockedAsync())
             return;
-        if (_syncDirectory is not null)
-            await SyncVaultAsync(showStatus: false);
-        ShowVaultWindow();
+
+        var dialog = new SaveFileDialog
+        {
+            Title = "Salvar backup criptografado do Neura Play",
+            Filter = "Backup criptografado do Neura Play (*.npvault)|*.npvault",
+            DefaultExt = ".npvault",
+            AddExtension = true,
+            OverwritePrompt = true,
+            FileName = $"NeuraPlay-backup-{DateTime.Now:yyyyMMdd-HHmmss}.npvault"
+        };
+        if (dialog.ShowDialog(owner) != true)
+            return;
+
+        try
+        {
+            var payload = CloudVaultStore.MergePayloads(_activeBrowserProfile.Id, [CreateCurrentVaultPayload()]);
+            await CloudVaultStore.SaveAsync(dialog.FileName, payload, _masterPassword!);
+            StatusText.Text = "Backup criptografado exportado";
+            MessageBox.Show(owner,
+                "Backup salvo e criptografado com a senha mestra do Cofre Neura. Você pode enviar o arquivo .npvault pelo site do Google Drive e baixá-lo no outro PC. Para restaurar, use essa mesma senha mestra. O arquivo não contém cookies nem sessões de sites.",
+                "Backup exportado", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException or JsonException or Win32Exception)
+        {
+            MessageBox.Show(owner, $"Não foi possível exportar o backup: {ex.Message}", "Backup", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async Task RestoreVaultBackupAsync(Window owner)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Selecione um backup do Neura Play",
+            Filter = "Backup criptografado do Neura Play (*.npvault)|*.npvault|Todos os arquivos (*.*)|*.*",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(owner) != true)
+            return;
+
+        var backupPassword = PromptBackupPassword(owner);
+        if (backupPassword is null)
+            return;
+
+        try
+        {
+            var backupPayload = await CloudVaultStore.LoadAsync(dialog.FileName, backupPassword);
+            var localPassword = _masterPassword;
+            CloudVaultPayload? localPayload = null;
+
+            if (File.Exists(LocalVaultPath))
+            {
+                if (localPassword is null)
+                    localPassword = PromptVaultMasterPassword(creating: false);
+                if (localPassword is null)
+                    return;
+                localPayload = await CloudVaultStore.LoadAsync(LocalVaultPath, localPassword);
+            }
+            else
+            {
+                localPassword ??= backupPassword;
+            }
+
+            await _vaultSaveLock.WaitAsync();
+            try
+            {
+                var payloads = new List<CloudVaultPayload> { CreateCurrentVaultPayload(), backupPayload };
+                if (localPayload is not null)
+                    payloads.Add(localPayload);
+                var merged = CloudVaultStore.MergePayloads(_activeBrowserProfile.Id, payloads);
+
+                // Write first; only replace the in-memory browser data after the encrypted local save succeeds.
+                await CloudVaultStore.SaveAsync(LocalVaultPath, merged, localPassword);
+                CacheMasterPassword(localPassword);
+                _masterPassword = localPassword;
+                _favorites = merged.Favorites;
+                _vaultPasswords = merged.Passwords;
+                _deletedFavorites = merged.DeletedFavorites;
+                _deletedPasswords = merged.DeletedPasswords;
+                _vaultChangeVersion++;
+                UpdatePasswordFillButton();
+                RefreshFavoritesBar();
+                if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab tab)
+                    UpdateFavoriteButton(tab);
+                RequestSave();
+                StatusText.Text = $"Backup restaurado · {_favorites.Count} favoritos · {_vaultPasswords.Count} senhas";
+                MessageBox.Show(owner,
+                    "Os dados do backup foram mesclados com os dados locais e salvos neste perfil. Para abrir o arquivo em outro PC, envie o .npvault manualmente e use a senha mestra do backup.",
+                    "Backup restaurado", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            finally
+            {
+                _vaultSaveLock.Release();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException or JsonException or Win32Exception)
+        {
+            MessageBox.Show(owner, $"Não foi possível restaurar o backup. Confira a senha mestra e tente novamente.\n\n{ex.Message}", "Restaurar backup", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private static string? PromptBackupPassword(Window owner)
+    {
+        var dialog = new Window
+        {
+            Title = "Desbloquear backup",
+            Owner = owner,
+            Width = 430,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            Background = new SolidColorBrush(Color.FromRgb(8, 19, 33)),
+            Foreground = new SolidColorBrush(Color.FromRgb(237, 244, 252)),
+            FontFamily = new FontFamily("Segoe UI")
+        };
+        var panel = new StackPanel { Margin = new Thickness(22) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Digite a senha mestra usada para criar este arquivo. O Neura Play não consegue recuperá-la.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(Color.FromRgb(171, 190, 208)),
+            Margin = new Thickness(0, 0, 0, 12)
+        });
+        var password = new PasswordBox
+        {
+            Padding = new Thickness(10, 8, 10, 8),
+            FontSize = 14,
+            Background = new SolidColorBrush(Color.FromRgb(5, 11, 19)),
+            Foreground = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromRgb(38, 74, 108))
+        };
+        panel.Children.Add(password);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        buttons.Children.Add(new Button { Content = "Cancelar", Padding = new Thickness(13, 7, 13, 7), Margin = new Thickness(0, 0, 8, 0), IsCancel = true });
+        var accept = new Button { Content = "Abrir backup", Padding = new Thickness(13, 7, 13, 7), IsDefault = true, Background = new SolidColorBrush(Color.FromRgb(25, 112, 201)), Foreground = Brushes.White };
+        accept.Click += (_, _) =>
+        {
+            if (password.Password.Length > 0)
+                dialog.DialogResult = true;
+        };
+        buttons.Children.Add(accept);
+        panel.Children.Add(buttons);
+        dialog.Content = panel;
+        password.Focus();
+        return dialog.ShowDialog() == true ? password.Password : null;
     }
 
     private async void ImportPasswords_Click(object sender, RoutedEventArgs e) => await ImportChromeCsvAsync(this);
@@ -1444,7 +1953,7 @@ public partial class MainWindow : Window
             }
             _vaultPasswords = MergePasswords(_vaultPasswords, imported);
             _vaultChangeVersion++;
-            await SyncVaultAsync(showStatus: true);
+            await SaveVaultLocallyAsync(showStatus: true);
             if (owner is Window window && window.Title.Contains("Cofre", StringComparison.OrdinalIgnoreCase))
                 window.Title = $"Cofre Neura Play · {_vaultPasswords.Count} senhas";
         }
@@ -1513,7 +2022,7 @@ public partial class MainWindow : Window
             UpdatePasswordFillButton();
             list.ItemsSource = null;
             list.ItemsSource = _vaultPasswords;
-            await SyncVaultAsync(showStatus: true);
+            await SaveVaultLocallyAsync(showStatus: true);
         };
         footer.Children.Add(copyUser);
         footer.Children.Add(copyPassword);
@@ -1538,24 +2047,20 @@ public partial class MainWindow : Window
             {
                 list.ItemsSource = null;
                 list.ItemsSource = _vaultPasswords;
-                await SyncVaultAsync(showStatus: true);
+                await SaveVaultLocallyAsync(showStatus: true);
             }
         };
-        var sync = MakeVaultButton(_syncDirectory is null ? "Escolher pasta do Drive" : "Sincronizar agora");
-        sync.Click += async (_, _) =>
-        {
-            if (_syncDirectory is null)
-                await ConfigureAndSyncVaultAsync();
-            else
-                await SyncVaultAsync(showStatus: true);
-            sync.Content = _syncDirectory is null ? "Escolher pasta do Drive" : "Sincronizar agora";
-        };
+        var export = MakeVaultButton("Exportar backup");
+        export.Click += async (_, _) => await ExportVaultBackupAsync(window);
+        var restore = MakeVaultButton("Restaurar backup");
+        restore.Click += async (_, _) => await RestoreVaultBackupAsync(window);
         toolbar.Children.Add(add);
         toolbar.Children.Add(import);
-        toolbar.Children.Add(sync);
+        toolbar.Children.Add(export);
+        toolbar.Children.Add(restore);
         var info = new TextBlock
         {
-            Text = "O cofre é criptografado com sua senha mestra antes de ir para o Drive. Use a mesma senha nos PCs; senhas esquecidas não podem ser recuperadas. O Drive para computador precisa sincronizar a pasta escolhida.",
+            Text = "Favoritos e senhas são salvos localmente e o backup .npvault é criptografado com a senha mestra. Envie o arquivo manualmente pelo site do Google Drive e restaure no outro PC. Não inclui cookies nem sessões de sites.",
             TextWrapping = TextWrapping.Wrap,
             Foreground = new SolidColorBrush(Color.FromRgb(124, 148, 171)),
             FontSize = 10,
@@ -1757,7 +2262,7 @@ public partial class MainWindow : Window
         _searchEngine = NormalizeSearchEngine(engine);
         UpdateSearchEngineButton();
         foreach (var tab in _tabs.Where(tab => tab.IsStartPage && tab.WebView is not null))
-            tab.WebView!.CoreWebView2.NavigateToString(CreateStartPageHtml());
+            tab.WebView!.CoreWebView2.NavigateToString(tab.IsPrivate ? CreatePrivateStartPageHtml() : CreateStartPageHtml());
         RequestSave();
     }
 
@@ -1783,6 +2288,15 @@ public partial class MainWindow : Window
         _ => "https://www.google.com/search"
     };
 
+    private string PrivateSessionsPath => Path.Combine(_dataDirectory, "PrivateSessions");
+
+    private sealed class AdBlockProfileState
+    {
+        public bool Resolved { get; set; }
+        public bool FallbackActive { get; set; }
+        public CoreWebView2BrowserExtension? Extension { get; set; }
+    }
+
     private static string NormalizeSessionUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url) || url is "about:ultra-start" or "about:neura-home" || url.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase))
@@ -1802,6 +2316,8 @@ public partial class MainWindow : Window
         if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
             if (e.Key == Key.L) { AddressBox.Focus(); AddressBox.SelectAll(); e.Handled = true; }
+            else if (e.Key == Key.N && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) { NewPrivateTab_Click(this, new RoutedEventArgs()); e.Handled = true; }
+            else if (e.Key == Key.N) { NewTab_Click(this, new RoutedEventArgs()); e.Handled = true; }
             else if (e.Key == Key.T) { CreateTab(StartPageUrl, "Nova aba", select: true); e.Handled = true; }
             else if (e.Key == Key.H) { History_Click(this, new RoutedEventArgs()); e.Handled = true; }
             else if (e.Key == Key.D) { ToggleFavorite(); e.Handled = true; }
@@ -1829,14 +2345,14 @@ public partial class MainWindow : Window
             _normalWindowStyle = WindowStyle;
             _normalWindowState = WindowState;
             WindowStyle = WindowStyle.None;
-            WindowState = WindowState.Maximized;
             _fullScreen = true;
+            WindowState = WindowState.Maximized;
         }
         else
         {
+            _fullScreen = false;
             WindowStyle = _normalWindowStyle;
             WindowState = _normalWindowState == WindowState.Minimized ? WindowState.Normal : _normalWindowState;
-            _fullScreen = false;
         }
     }
 
@@ -1863,7 +2379,7 @@ public partial class MainWindow : Window
     private void RefreshStartPages()
     {
         foreach (var tab in _tabs.Where(tab => tab.IsStartPage && tab.WebView is not null))
-            tab.WebView!.CoreWebView2.NavigateToString(CreateStartPageHtml());
+            tab.WebView!.CoreWebView2.NavigateToString(tab.IsPrivate ? CreatePrivateStartPageHtml() : CreateStartPageHtml());
     }
 
     private void UpdateGamerButton()
@@ -1878,23 +2394,26 @@ public partial class MainWindow : Window
 
     private void ApplyGamerPriority()
     {
-        if (!_gamerMode || _environment is null)
+        if (!_gamerMode)
             return;
-        try
+        foreach (var environment in new[] { _environment, _privateEnvironment }.Where(item => item is not null))
         {
-            foreach (var info in _environment.GetProcessInfos())
+            try
             {
-                try
+                foreach (var info in environment!.GetProcessInfos())
                 {
-                    using var process = Process.GetProcessById((int)info.ProcessId);
-                    if (!_originalPriorities.ContainsKey(process.Id))
-                        _originalPriorities[process.Id] = process.PriorityClass;
-                    process.PriorityClass = ProcessPriorityClass.AboveNormal;
+                    try
+                    {
+                        using var process = Process.GetProcessById((int)info.ProcessId);
+                        if (!_originalPriorities.ContainsKey(process.Id))
+                            _originalPriorities[process.Id] = process.PriorityClass;
+                        process.PriorityClass = ProcessPriorityClass.AboveNormal;
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
                 }
-                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
             }
+            catch (InvalidOperationException) { }
         }
-        catch (InvalidOperationException) { }
     }
 
     private void RestorePriorities()
@@ -1928,7 +2447,18 @@ public partial class MainWindow : Window
         await _saveLock.WaitAsync();
         try
         {
-            var activeIndex = Math.Max(0, Tabs.SelectedIndex);
+            var persistentTabs = _tabs.Where(tab => !tab.IsPrivate).ToList();
+            var selectedTab = (Tabs.SelectedItem as TabItem)?.Tag as BrowserTab;
+            var activeIndex = selectedTab is null || selectedTab.IsPrivate
+                ? 0
+                : Math.Max(0, persistentTabs.IndexOf(selectedTab));
+            var savedTabs = persistentTabs.Select(tab => new SavedTab
+            {
+                Url = tab.IsStartPage ? "" : tab.Url,
+                Title = tab.Title
+            }).ToList();
+            if (savedTabs.Count == 0)
+                savedTabs.Add(new SavedTab());
             var session = new SessionData
             {
                 ActiveTabIndex = activeIndex,
@@ -1939,11 +2469,7 @@ public partial class MainWindow : Window
                 Favorites = _favorites.ToList(),
                 DeletedFavorites = _deletedFavorites.ToList(),
                 History = _history.ToList(),
-                Tabs = _tabs.Select(tab => new SavedTab
-                {
-                    Url = tab.IsStartPage ? "" : tab.Url,
-                    Title = tab.Title
-                }).ToList()
+                Tabs = savedTabs
             };
             await SessionStore.SaveAsync(SessionPath, session);
             _savePending = false;
@@ -1976,6 +2502,7 @@ public partial class MainWindow : Window
         RestorePriorities();
         foreach (var tab in _tabs)
             DisposeTabWebView(tab);
+        await EndPrivateSessionAsync();
         Close();
     }
 
@@ -2080,6 +2607,13 @@ public partial class MainWindow : Window
                 CheckUpdatesButton.IsEnabled = true;
         }
     }
+
+    private static string CreatePrivateStartPageHtml() => """
+        <!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Guia anônima</title>
+        <style>
+        :root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 38%,#10243a,#080f19 68%);color:#eaf3fc;font:15px Segoe UI,Arial,sans-serif}.card{max-width:650px;padding:48px;text-align:center;border:1px solid #23415c;border-radius:22px;background:#0a1725d9;box-shadow:0 24px 80px #0008}.icon{margin:auto auto 24px;width:64px;height:64px;display:grid;place-items:center;border-radius:50%;background:#132d47;color:#70ceff;font-size:30px}h1{font-size:28px;margin:0 0 14px}p{color:#aabbd0;line-height:1.7;margin:8px 0}.note{margin-top:24px;padding:13px 16px;border-radius:12px;background:#102238;color:#86b8e0;font-size:13px}
+        </style></head><body><main class="card"><div class="icon">◉</div><h1>Você está em uma guia anônima</h1><p>O Neura Play não guarda o histórico, cookies, cache ou dados dos sites desta sessão depois que todas as guias anônimas forem fechadas.</p><div class="note">Sites, provedores de internet e redes da sua escola ou trabalho ainda podem ver sua atividade. A guia anônima não é uma VPN.</div></main></body></html>
+        """;
 
     private string CreateStartPageHtml()
     {

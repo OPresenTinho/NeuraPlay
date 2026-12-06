@@ -133,6 +133,9 @@
                             <Button Style="{StaticResource SidebarButton}" Click="NewTab_Click">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8A5;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Nova aba"/></StackPanel>
                             </Button>
+                            <Button Style="{StaticResource SidebarButton}" Click="NewPrivateTab_Click" ToolTip="Abre uma guia temporária, sem histórico ou preenchimento de senhas (Ctrl+Shift+N)">
+                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" Foreground="#70CEFF" Width="27" FontSize="15"/><TextBlock Text="Guia anônima"/></StackPanel>
+                            </Button>
 
                             <TextBlock Text="NAVEGAÇÃO" Foreground="#6E91B3" FontSize="9" FontWeight="Bold" Margin="8,17,0,8"/>
                             <Button x:Name="SearchEngineButton" Style="{StaticResource SidebarButton}" Click="SearchEngine_Click">
@@ -149,13 +152,16 @@
                             </Button>
                             <TextBlock Text="O WebView2 pergunta antes de guardar. Não sincroniza com o Google." Foreground="#7D93A9" FontSize="9" TextWrapping="Wrap" LineHeight="13" Margin="35,1,8,7"/>
                             <Button Style="{StaticResource SidebarButton}" Click="Vault_Click" ToolTip="Cofre separado para senhas importadas ou adicionadas; criptografado com sua senha mestra.">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8D7;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Cofre sincronizado"/></StackPanel>
+                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8D7;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Cofre Neura"/></StackPanel>
                             </Button>
                             <Button Style="{StaticResource SidebarButton}" Click="ImportPasswords_Click" ToolTip="Importar um CSV de senhas exportado pelo Chrome.">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Importar Chrome CSV"/></StackPanel>
                             </Button>
-                            <Button Style="{StaticResource SidebarButton}" Click="CloudSync_Click" ToolTip="Escolha uma pasta sincronizada pelo Google Drive para enviar o cofre criptografado.">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE753;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Sincronizar Google Drive"/></StackPanel>
+                            <Button Style="{StaticResource SidebarButton}" Click="ExportVaultBackup_Click" ToolTip="Salvar uma cópia criptografada dos favoritos e das senhas do Cofre em um arquivo .npvault. Depois você pode enviar esse arquivo manualmente pelo site do Google Drive.">
+                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE753;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Exportar backup"/></StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource SidebarButton}" Click="RestoreVaultBackup_Click" ToolTip="Abrir um arquivo .npvault recebido de outro PC e mesclar favoritos e senhas no perfil atual.">
+                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Restaurar backup"/></StackPanel>
                             </Button>
                             <Button Style="{StaticResource SidebarButton}" Click="SaveSession_Click">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Salvar sessão"/></StackPanel>
@@ -190,7 +196,10 @@
                 <Grid Grid.Row="0" Background="#0A1422">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <DockPanel LastChildFill="True" Margin="11,0,0,0"><TabControl x:Name="Tabs" SelectionChanged="Tabs_SelectionChanged"/></DockPanel>
-                    <Button x:Name="NewTabButton" Grid.Column="1" Style="{StaticResource ChromeButton}" Content="＋" FontSize="18" Padding="12,2" Margin="3,0,8,0" ToolTip="Nova aba (Ctrl+T)" Click="NewTab_Click"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <Button x:Name="ProfileButton" Style="{StaticResource ChromeButton}" Content="Padrão" FontSize="11" Padding="10,6" Margin="0,0,4,0" ToolTip="Perfis do Neura Play" Click="ProfileButton_Click"/>
+                        <Button x:Name="NewTabButton" Style="{StaticResource ChromeButton}" Content="＋" FontSize="18" Padding="12,2" Margin="3,0,0,0" ToolTip="Nova aba (Ctrl+T)" Click="NewTab_Click"/>
+                    </StackPanel>
                 </Grid>
                 <Grid Grid.Row="1" Background="#0A1422" Margin="0,1,0,0">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
