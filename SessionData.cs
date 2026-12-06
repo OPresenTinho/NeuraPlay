@@ -11,6 +11,7 @@ internal sealed class SessionData
     public int Version { get; set; } = 1;
     public int ActiveTabIndex { get; set; }
     public bool GamerMode { get; set; }
+    public bool AdBlockEnabled { get; set; } = true;
     public bool PasswordAutosaveEnabled { get; set; } = true;
     public string SearchEngine { get; set; } = "Google";
     public List<SavedTab> Tabs { get; set; } = [];

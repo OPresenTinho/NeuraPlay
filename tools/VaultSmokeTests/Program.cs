@@ -7,6 +7,13 @@ var temp = Path.Combine(Path.GetTempPath(), "NeuraPlay-VaultSmoke-" + Guid.NewGu
 Directory.CreateDirectory(temp);
 try
 {
+    if (!AdBlockRules.ShouldBlock("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js") ||
+        !AdBlockRules.ShouldBlock("https://ads.doubleclick.net/pagead/ads?slot=1") ||
+        AdBlockRules.ShouldBlock("https://notdoubleclick.net/content.js") ||
+        AdBlockRules.ShouldBlock("https://doubleclick.net.example.org/content.js") ||
+        AdBlockRules.ShouldBlock("https://www.crazygames.com/game/example"))
+        throw new Exception("Bloqueio de anúncios falhou ao validar domínios conhecidos e limites de hostname.");
+
     var master = "Smoke-Test Master Password 2026!";
     var payload = new CloudVaultPayload
     {

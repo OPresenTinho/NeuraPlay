@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\CloudVault.cs" Link="CloudVault.cs" />
+    <Compile Include="..\..\AdBlockRules.cs" Link="AdBlockRules.cs" />
   </ItemGroup>
 </Project>

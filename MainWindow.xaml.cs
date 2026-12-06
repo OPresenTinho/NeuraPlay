@@ -47,6 +47,7 @@ public partial class MainWindow : Window
     private bool _ready;
     private bool _initializing;
     private bool _gamerMode;
+    private bool _adBlockEnabled = true;
     private bool _passwordAutosaveEnabled = true;
     private string? _masterPassword;
     private ContextMenu? _passwordSuggestionMenu;
@@ -78,6 +79,7 @@ public partial class MainWindow : Window
             _favorites = session.Favorites ?? [];
             _deletedFavorites = MergeTombstones(session.DeletedFavorites ?? []);
             _history = session.History ?? [];
+            _adBlockEnabled = session.AdBlockEnabled;
             _passwordAutosaveEnabled = session.PasswordAutosaveEnabled;
             await LoadVaultStateAsync();
             var restoredTabs = 0;
@@ -100,6 +102,7 @@ public partial class MainWindow : Window
             _initializing = false;
             _sessionTimer.Start();
             UpdateGamerButton();
+            UpdateAdBlockButton();
             UpdatePasswordSaveButton();
             UpdateSearchEngineButton();
             RefreshFavoritesBar();
@@ -234,6 +237,7 @@ public partial class MainWindow : Window
             view.CoreWebView2.Settings.IsWebMessageEnabled = true;
             view.CoreWebView2.Settings.IsPasswordAutosaveEnabled = _passwordAutosaveEnabled;
             view.CoreWebView2.Settings.IsGeneralAutofillEnabled = true;
+            ConfigureAdBlocking(view.CoreWebView2, _adBlockEnabled);
             view.CoreWebView2.DocumentTitleChanged += (_, _) => UpdateTabTitle(tab, view.CoreWebView2.DocumentTitle);
             view.CoreWebView2.SourceChanged += (_, _) => OnSourceChanged(tab, view.CoreWebView2.Source);
             view.CoreWebView2.NavigationStarting += (_, args) => OnNavigationStarting(tab, args);
@@ -880,6 +884,55 @@ public partial class MainWindow : Window
     }
 
     private void Gamer_Click(object sender, RoutedEventArgs e) => SetGamerMode(!_gamerMode);
+
+    private void AdBlock_Click(object sender, RoutedEventArgs e)
+    {
+        _adBlockEnabled = !_adBlockEnabled;
+        foreach (var tab in _tabs)
+        {
+            if (tab.WebView is not null)
+                ConfigureAdBlocking(tab.WebView.CoreWebView2, _adBlockEnabled);
+        }
+        UpdateAdBlockButton();
+        StatusText.Text = _adBlockEnabled
+            ? "Bloqueio de anúncios ligado. Recarregue páginas abertas para aplicar em tudo."
+            : "Bloqueio de anúncios desligado";
+        RequestSave();
+    }
+
+    private static void ConfigureAdBlocking(CoreWebView2 core, bool enabled)
+    {
+        foreach (var filter in AdBlockRules.RequestFilters)
+        {
+            if (enabled)
+                core.AddWebResourceRequestedFilter(filter, CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.Document);
+            else
+                core.RemoveWebResourceRequestedFilter(filter, CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.Document);
+        }
+
+        core.WebResourceRequested -= OnAdBlockWebResourceRequested;
+        if (enabled)
+            core.WebResourceRequested += OnAdBlockWebResourceRequested;
+    }
+
+    private static void OnAdBlockWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs args)
+    {
+        if (sender is not CoreWebView2 core || !AdBlockRules.ShouldBlock(args.Request.Uri))
+            return;
+        args.Response = core.Environment.CreateWebResourceResponse(Stream.Null, 204, "No Content", "");
+    }
+
+    private void UpdateAdBlockButton()
+    {
+        AdBlockLabel.Text = _adBlockEnabled ? "Bloqueador: ON" : "Bloqueador: OFF";
+        AdBlockLabel.Foreground = _adBlockEnabled
+            ? new SolidColorBrush(Color.FromRgb(112, 210, 163))
+            : new SolidColorBrush(Color.FromRgb(184, 201, 218));
+        AdBlockDescription.Text = _adBlockEnabled
+            ? "Impede pedidos a redes de anúncios conhecidas."
+            : "Anúncios serão carregados normalmente.";
+        AdBlockButton.ToolTip = "Ative ou desative o bloqueio básico de redes de anúncios. Alguns anúncios integrados ao próprio site ainda podem aparecer; vídeos de recompensa podem ser afetados.";
+    }
 
     private void QueueCloudSync()
     {
@@ -1786,6 +1839,7 @@ public partial class MainWindow : Window
             {
                 ActiveTabIndex = activeIndex,
                 GamerMode = _gamerMode,
+                AdBlockEnabled = _adBlockEnabled,
                 PasswordAutosaveEnabled = _passwordAutosaveEnabled,
                 SearchEngine = _searchEngine,
                 Favorites = _favorites.ToList(),
