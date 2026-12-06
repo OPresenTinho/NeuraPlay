@@ -166,10 +166,10 @@
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE7FC;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock x:Name="GamerLabel" Text="Modo gamer: OFF"/></StackPanel>
                             </Button>
                             <TextBlock x:Name="GamerDescription" Text="Eleva a prioridade dos processos do WebView2 enquanto você joga." Foreground="#7D93A9" FontSize="9" TextWrapping="Wrap" LineHeight="13" Margin="35,1,8,7"/>
-                            <Button x:Name="AdBlockButton" Style="{StaticResource SidebarButton}" Click="AdBlock_Click" ToolTip="Bloqueia pedidos a redes de anúncios conhecidas. Alguns anúncios integrados ao site e vídeos de recompensa podem continuar ou ser afetados.">
+                            <Button x:Name="AdBlockButton" Style="{StaticResource SidebarButton}" Click="AdBlock_Click" ToolTip="Usa filtros uBlock Lite, EasyList e privacidade. Alguns anúncios integrados ao site podem passar; vídeos de recompensa podem ser afetados.">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock x:Name="AdBlockLabel" Text="Bloqueador: ON"/></StackPanel>
                             </Button>
-                            <TextBlock x:Name="AdBlockDescription" Text="Impede pedidos a redes de anúncios conhecidas." Foreground="#7D93A9" FontSize="9" TextWrapping="Wrap" LineHeight="13" Margin="35,1,8,7"/>
+                            <TextBlock x:Name="AdBlockDescription" Text="Filtros uBlock Lite e EasyList." Foreground="#7D93A9" FontSize="9" TextWrapping="Wrap" LineHeight="13" Margin="35,1,8,7"/>
                             <Button Style="{StaticResource SidebarButton}" Click="About_Click">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE946;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Sobre o navegador"/></StackPanel>
                             </Button>

@@ -6,7 +6,7 @@
     <RootNamespace>ultra_browser</RootNamespace>
     <AssemblyName>NeuraPlay</AssemblyName>
     <Product>Neura Play</Product>
-    <Version>1.0.9</Version>
+    <Version>1.1.0</Version>
     <AssemblyVersion>$(Version).0</AssemblyVersion>
     <FileVersion>$(Version).0</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
@@ -20,10 +20,14 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <Resource Include="Assets\NeuraPlay.ico" />
     <Content Include="Assets\NeuraPlay.svg" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="ThirdParty\uBOLite-edge.zip" LogicalName="NeuraPlayUBlockLite" />
   </ItemGroup>
 
   <ItemGroup>
     <Compile Remove="tools\VaultSmokeTests\**\*.cs" />
+    <Compile Remove="artifacts\**\*.cs" />
+    <Page Remove="artifacts\**\*.xaml" />
+    <EmbeddedResource Remove="artifacts\**\*.resx" />
     <Compile Remove="installer\**\*.cs" />
   </ItemGroup>
 

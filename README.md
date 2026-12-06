@@ -9,7 +9,7 @@ Navegador para Windows com abas, favoritos, histórico e recursos voltados a jog
 - Senhas importadas do Chrome ou salvas no Cofre Neura aparecem como sugestões ao focar campos de login em HTTPS no mesmo domínio; é preciso escolher a conta e o formulário não é enviado automaticamente.
 - Busca configurável entre Google, Bing e DuckDuckGo.
 - Tentativa de recuperação da página quando o processo de renderização do WebView2 falha.
-- Bloqueador básico de anúncios com botão para ativar/desativar, salvo junto com as preferências; filtra pedidos para domínios de publicidade conhecidos.
+- Bloqueador integrado uBlock Origin Lite com botão para ativar/desativar e listas uBlock, EasyList, EasyPrivacy e Peter Lowe; a preferência fica salva entre sessões.
 - Verificação diária de novas versões do Neura Play; quando há uma versão nova, o usuário pode baixar, instalar e reiniciar o navegador pelo próprio app.
 - Modo gamer opcional que define os processos WebView2 como “Acima do normal”. Isso não garante mais FPS e pode reduzir a resposta de outros programas.
 - Cofre de senhas do Neura Play, com adição manual, importação de CSV do Chrome e sincronização criptografada de favoritos e senhas entre PCs.
@@ -39,7 +39,8 @@ Para importar: no Chrome, exporte as senhas em CSV; no Neura Play, escolha **Imp
 - Sessão, histórico, favoritos locais, perfil WebView2 e cache da senha mestra ficam em `%LOCALAPPDATA%\NeuraPlay`.
 - O cofre local criptografado fica na mesma pasta de dados; as cópias para sincronização ficam na pasta do Drive escolhida.
 - O modo gamer não limita artificialmente a quantidade de abas ou RAM. Cada página e jogo usa seus próprios recursos; em PCs com 4 GB, muitas páginas pesadas ainda podem pressionar a memória.
-- O bloqueador usa uma lista local pequena de redes de publicidade e não substitui uma extensão com filtros completos. Anúncios servidos pelo próprio site ainda podem aparecer; bloqueio de anúncios também pode afetar vídeos de recompensa em jogos.
+- O bloqueador usa regras declarativas da versão uBlock Origin Lite 2026.1204.2038. As listas incluídas são atualizadas junto com novas versões do Neura Play; elas não são baixadas em segundo plano. Anúncios inseridos pelo próprio serviço ou mudanças na plataforma podem escapar, inclusive no YouTube; vídeos de recompensa podem ser afetados. Se a extensão não carregar, o app usa a lista local básica de compatibilidade.
+- O uBlock Origin Lite é software de terceiros licenciado sob GPL-3.0. O pacote original, com licença e créditos, está em `ThirdParty/uBOLite-edge.zip`; consulte também `ThirdParty/NOTICE-uBOLite.md`.
 
 ## Compilar
 
@@ -59,7 +60,7 @@ O atualizador consulta uma vez por dia o manifesto `NeuraPlay-update.json` da re
 
 A verificação automática vale para instalações feitas pelo instalador e registradas no Windows. A versão 1.0.8 troca a consulta da API pelo manifesto da release; quem usa 1.0.7 ou anterior precisa instalar 1.0.8 uma vez manualmente. Depois disso, o próprio app oferece as versões futuras. O usuário sempre confirma a instalação no aviso.
 
-O GitHub Actions compila e executa a verificação do cofre em cada alteração da branch `main`. Para publicar uma versão, aumente `Version` em `NeuraPlay.csproj` e `installer/NeuraPlay.Setup.csproj`, envie a alteração e crie/envie uma tag estável no formato `vMAJOR.MINOR.PATCH` (por exemplo `v1.0.9`). O workflow compila um instalador Windows independente, testa se ele extrai o payload com a versão correta, gera e valida o manifesto de atualização e cria a release com ambos os arquivos anexados. O repositório e as releases precisam ser públicos para que os PCs baixem os arquivos sem login; isso também torna o código-fonte visível.
+O GitHub Actions compila e executa a verificação do cofre em cada alteração da branch `main`. Para publicar uma versão, aumente `Version` em `NeuraPlay.csproj` e `installer/NeuraPlay.Setup.csproj`, envie a alteração e crie/envie uma tag estável no formato `vMAJOR.MINOR.PATCH` (por exemplo `v1.1.0`). O workflow compila um instalador Windows independente, testa se ele extrai o payload com a versão correta, gera e valida o manifesto de atualização e cria a release com ambos os arquivos anexados. O repositório e as releases precisam ser públicos para que os PCs baixem os arquivos sem login; isso também torna o código-fonte visível.
 
 ## Verificação
 

@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private readonly List<BrowserTab> _tabs = [];
     private readonly SemaphoreSlim _saveLock = new(1, 1);
     private readonly SemaphoreSlim _vaultSyncLock = new(1, 1);
+    private readonly SemaphoreSlim _adBlockExtensionLock = new(1, 1);
     private readonly string _dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeuraPlay");
     private readonly string _previousDataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeuraNavegador");
     private readonly string _legacyDataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UltraBrowser");
@@ -48,6 +49,9 @@ public partial class MainWindow : Window
     private bool _initializing;
     private bool _gamerMode;
     private bool _adBlockEnabled = true;
+    private bool _adBlockIntegrationResolved;
+    private bool _adBlockFallbackActive;
+    private CoreWebView2BrowserExtension? _adBlockExtension;
     private bool _passwordAutosaveEnabled = true;
     private string? _masterPassword;
     private ContextMenu? _passwordSuggestionMenu;
@@ -96,7 +100,7 @@ public partial class MainWindow : Window
             Tabs.SelectedIndex = Math.Clamp(session.ActiveTabIndex, 0, _tabs.Count - 1);
             _gamerMode = session.GamerMode;
             _searchEngine = NormalizeSearchEngine(session.SearchEngine);
-            _environment = await CoreWebView2Environment.CreateAsync(null, WebViewDataPath);
+            _environment = await CreateBrowserEnvironmentAsync();
             SetUpdateStatus($"Versão {NeuraPlayUpdater.CurrentVersion.ToString(3)}", Color.FromRgb(127, 155, 181));
             _ready = true;
             _initializing = false;
@@ -237,7 +241,7 @@ public partial class MainWindow : Window
             view.CoreWebView2.Settings.IsWebMessageEnabled = true;
             view.CoreWebView2.Settings.IsPasswordAutosaveEnabled = _passwordAutosaveEnabled;
             view.CoreWebView2.Settings.IsGeneralAutofillEnabled = true;
-            ConfigureAdBlocking(view.CoreWebView2, _adBlockEnabled);
+            await ConfigureAdBlockingAsync(view.CoreWebView2);
             view.CoreWebView2.DocumentTitleChanged += (_, _) => UpdateTabTitle(tab, view.CoreWebView2.DocumentTitle);
             view.CoreWebView2.SourceChanged += (_, _) => OnSourceChanged(tab, view.CoreWebView2.Source);
             view.CoreWebView2.NavigationStarting += (_, args) => OnNavigationStarting(tab, args);
@@ -654,7 +658,7 @@ public partial class MainWindow : Window
             foreach (var tab in _tabs)
                 DisposeTabWebView(tab);
 
-            _environment = await CoreWebView2Environment.CreateAsync(null, WebViewDataPath);
+            _environment = await CreateBrowserEnvironmentAsync();
             if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab activeTab)
                 await EnsureTabLoadedAsync(activeTab);
             StatusText.Text = "Abas recuperadas após falha do motor";
@@ -885,19 +889,105 @@ public partial class MainWindow : Window
 
     private void Gamer_Click(object sender, RoutedEventArgs e) => SetGamerMode(!_gamerMode);
 
-    private void AdBlock_Click(object sender, RoutedEventArgs e)
+    private async void AdBlock_Click(object sender, RoutedEventArgs e)
     {
         _adBlockEnabled = !_adBlockEnabled;
-        foreach (var tab in _tabs)
+
+        if (!_adBlockIntegrationResolved)
         {
-            if (tab.WebView is not null)
-                ConfigureAdBlocking(tab.WebView.CoreWebView2, _adBlockEnabled);
+            UpdateAdBlockButton();
+            StatusText.Text = "Preparando os filtros de anúncios…";
+            RequestSave();
+            return;
         }
+
+        if (_adBlockExtension is not null)
+        {
+            try
+            {
+                await _adBlockExtension.EnableAsync(_adBlockEnabled);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"Não foi possível alternar o bloqueador avançado: {ex}");
+                _adBlockExtension = null;
+                _adBlockFallbackActive = true;
+                foreach (var tab in _tabs)
+                {
+                    if (tab.WebView is not null)
+                        ConfigureAdBlocking(tab.WebView.CoreWebView2, _adBlockEnabled);
+                }
+            }
+        }
+        else if (_adBlockFallbackActive)
+        {
+            foreach (var tab in _tabs)
+            {
+                if (tab.WebView is not null)
+                    ConfigureAdBlocking(tab.WebView.CoreWebView2, _adBlockEnabled);
+            }
+        }
+
         UpdateAdBlockButton();
         StatusText.Text = _adBlockEnabled
-            ? "Bloqueio de anúncios ligado. Recarregue páginas abertas para aplicar em tudo."
+            ? "Bloqueador ligado. Recarregue páginas abertas para aplicar em tudo."
             : "Bloqueio de anúncios desligado";
         RequestSave();
+    }
+
+    private async Task ConfigureAdBlockingAsync(CoreWebView2 core)
+    {
+        await _adBlockExtensionLock.WaitAsync();
+        try
+        {
+            if (_adBlockExtension is not null)
+                return;
+            if (_adBlockIntegrationResolved)
+            {
+                if (_adBlockFallbackActive)
+                    ConfigureAdBlocking(core, _adBlockEnabled);
+                return;
+            }
+
+            try
+            {
+                var extensionPath = AdBlockRules.EnsureBundledExtension(_dataDirectory, out var refreshed);
+                var installedExtensions = await core.Profile.GetBrowserExtensionsAsync();
+                var extension = installedExtensions.FirstOrDefault(item =>
+                    string.Equals(item.Name, AdBlockRules.ExtensionDisplayName, StringComparison.OrdinalIgnoreCase));
+                if (refreshed && extension is not null)
+                {
+                    await extension.RemoveAsync();
+                    extension = null;
+                }
+                extension ??= await core.Profile.AddBrowserExtensionAsync(extensionPath);
+                await extension.EnableAsync(_adBlockEnabled);
+                _adBlockExtension = extension;
+                _adBlockIntegrationResolved = true;
+                _adBlockFallbackActive = false;
+                UpdateAdBlockButton();
+                StatusText.Text = _adBlockEnabled ? "uBlock Origin Lite ativo" : "Bloqueio de anúncios desligado";
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"O filtro avançado não ficou disponível: {ex}");
+                _adBlockIntegrationResolved = true;
+                _adBlockFallbackActive = true;
+                ConfigureAdBlocking(core, _adBlockEnabled);
+                UpdateAdBlockButton();
+                StatusText.Text = "Filtro avançado indisponível; usando a lista local básica";
+            }
+        }
+        finally
+        {
+            _adBlockExtensionLock.Release();
+        }
+    }
+
+    private async Task<CoreWebView2Environment> CreateBrowserEnvironmentAsync()
+    {
+        var options = new CoreWebView2EnvironmentOptions { AreBrowserExtensionsEnabled = true };
+        return await CoreWebView2Environment.CreateAsync(null, WebViewDataPath, options);
     }
 
     private static void ConfigureAdBlocking(CoreWebView2 core, bool enabled)
@@ -928,10 +1018,14 @@ public partial class MainWindow : Window
         AdBlockLabel.Foreground = _adBlockEnabled
             ? new SolidColorBrush(Color.FromRgb(112, 210, 163))
             : new SolidColorBrush(Color.FromRgb(184, 201, 218));
-        AdBlockDescription.Text = _adBlockEnabled
-            ? "Impede pedidos a redes de anúncios conhecidas."
-            : "Anúncios serão carregados normalmente.";
-        AdBlockButton.ToolTip = "Ative ou desative o bloqueio básico de redes de anúncios. Alguns anúncios integrados ao próprio site ainda podem aparecer; vídeos de recompensa podem ser afetados.";
+        AdBlockDescription.Text = !_adBlockIntegrationResolved
+            ? "Carregando listas de anúncios…"
+            : _adBlockExtension is not null
+                ? _adBlockEnabled ? "Filtros uBlock Lite e EasyList ativos." : "Filtros de anúncios pausados."
+                : _adBlockEnabled ? "Lista local básica ativa (modo compatível)." : "Anúncios serão carregados normalmente.";
+        AdBlockButton.ToolTip = _adBlockExtension is not null
+            ? "Bloqueio integrado com uBlock Origin Lite, EasyList, EasyPrivacy e regras de privacidade. As listas acompanham os lançamentos do Neura Play. Anúncios servidos pelo próprio site ainda podem passar; vídeos de recompensa podem ser afetados."
+            : "Ative ou desative o bloqueio básico local. Alguns anúncios integrados ao site ainda podem aparecer; vídeos de recompensa podem ser afetados.";
     }
 
     private void QueueCloudSync()
