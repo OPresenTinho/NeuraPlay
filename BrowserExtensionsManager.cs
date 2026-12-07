@@ -14,6 +14,8 @@ namespace ultra_browser;
 
 public partial class MainWindow
 {
+    private const string MetaMaskChromeExtensionId = "nkbihfbeogaeaoehlefnkodbefgpgknn";
+
     private async void Extensions_Click(object sender, RoutedEventArgs e)
     {
         if (Tabs.SelectedItem is not TabItem selected || selected.Tag is not BrowserTab tab)
@@ -202,7 +204,9 @@ public partial class MainWindow
         void AddExtensionCard(CoreWebView2BrowserExtension extension)
         {
             var isNeuraManaged = IsNeuraManagedExtension(extension);
-            var extensionPage = FindDeclaredExtensionPage(tab, extension.Id);
+            var extensionId = extension.Id;
+            var extensionName = extension.Name;
+            var extensionPage = FindExtensionInterfacePage(tab, extensionId);
             var extensionPageUrl = extensionPage?.Url;
             var usesSidePanel = extensionPage?.UsesSidePanel == true;
             var card = new Border
@@ -222,7 +226,7 @@ public partial class MainWindow
             var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             details.Children.Add(new TextBlock
             {
-                Text = extension.Name,
+                Text = extensionName,
                 FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = new SolidColorBrush(Color.FromRgb(225, 239, 251)),
@@ -230,7 +234,7 @@ public partial class MainWindow
             });
             details.Children.Add(new TextBlock
             {
-                Text = isNeuraManaged ? "Integrada ao Neura Play · controle pelo botão Bloqueador" : "ID: " + extension.Id,
+                Text = isNeuraManaged ? "Integrada ao Neura Play · controle pelo botão Bloqueador" : "ID: " + extensionId,
                 FontSize = 9,
                 Foreground = new SolidColorBrush(Color.FromRgb(128, 151, 173)),
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -254,7 +258,7 @@ public partial class MainWindow
                 if (extensionPageUrl is null || !extension.IsEnabled)
                     return;
                 window.Closed += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Background,
-                    new Action(() => _ = OpenExtensionPopupWindowAsync(tab, extension, extensionPageUrl)));
+                    new Action(() => _ = OpenExtensionPopupWindowAsync(tab, extensionId, extensionName, extensionPageUrl)));
                 window.Close();
             };
             Grid.SetColumn(openPopup, 1);
@@ -534,7 +538,7 @@ public partial class MainWindow
             .Any(state => string.Equals(state.Extension?.Id, extension.Id, StringComparison.OrdinalIgnoreCase));
     }
 
-    private (string Url, bool UsesSidePanel)? FindDeclaredExtensionPage(BrowserTab tab, string extensionId)
+    private (string Url, bool UsesSidePanel)? FindExtensionInterfacePage(BrowserTab tab, string extensionId)
     {
         if (extensionId.Length != 32 || extensionId.Any(character => character is < 'a' or > 'p'))
             return null;
@@ -585,6 +589,14 @@ public partial class MainWindow
                 if (string.IsNullOrWhiteSpace(uiPath))
                     continue;
 
+                // MetaMask already ships a full-page UI that can run without the native side panel.
+                if (usesSidePanel && extensionId == MetaMaskChromeExtensionId &&
+                    File.Exists(Path.Combine(extensionDirectory, "home.html")))
+                {
+                    uiPath = "home.html";
+                    usesSidePanel = false;
+                }
+
                 var relativePath = uiPath.Replace('\\', '/');
                 var segments = relativePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
                 if (relativePath.StartsWith('/') || segments.Length == 0 || segments.Any(segment => segment is "." or ".." || segment.Contains(':')))
@@ -607,19 +619,24 @@ public partial class MainWindow
         return null;
     }
 
-    private async Task OpenExtensionPopupWindowAsync(BrowserTab sourceTab, CoreWebView2BrowserExtension extension, string pageUrl)
+    private async Task OpenExtensionPopupWindowAsync(BrowserTab sourceTab, string extensionId, string extensionName, string pageUrl)
     {
+        bool IsExtensionPage(Uri target) => target.Scheme == "chrome-extension" &&
+            target.Host.Equals(extensionId, StringComparison.OrdinalIgnoreCase);
+
         if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var uri) ||
-            !uri.Scheme.Equals("chrome-extension", StringComparison.OrdinalIgnoreCase) ||
-            !uri.Host.Equals(extension.Id, StringComparison.OrdinalIgnoreCase))
+            !IsExtensionPage(uri))
         {
             StatusText.Text = "A página interna da extensão não passou na validação";
             return;
         }
 
+        if (sourceTab.IsClosed || _closeAfterSave)
+            return;
+
         var popup = new Window
         {
-            Title = extension.Name,
+            Title = extensionName,
             Icon = Icon,
             Owner = this,
             Width = 430,
@@ -634,86 +651,160 @@ public partial class MainWindow
         var root = new Grid { Background = new SolidColorBrush(Color.FromRgb(5, 11, 19)) };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(42) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        ApplyNeuraWindowChrome(popup, root, extension.Name);
+        ApplyNeuraWindowChrome(popup, root, extensionName);
         var view = new WebView2 { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
         Grid.SetRow(view, 1);
         root.Children.Add(view);
-        popup.Content = root;
-        popup.Closed += (_, _) =>
+        var notice = new TextBlock
         {
-            try { view.Dispose(); } catch { }
+            Margin = new Thickness(24),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = popup.Foreground,
+            Visibility = Visibility.Collapsed
         };
-        popup.Show();
-        StatusText.Text = $"Abrindo {extension.Name} em uma janela pop-up…";
+        Grid.SetRow(notice, 1);
+        root.Children.Add(notice);
+        popup.Content = root;
+        var popupClosed = false;
+        var viewStopped = false;
 
-        try
+        void StopView()
         {
-            var environment = await GetProfileEnvironmentAsync(sourceTab.ProfileRuntime);
-            await view.EnsureCoreWebView2Async(environment);
-            var core = view.CoreWebView2;
-            core.Settings.IsBuiltInErrorPageEnabled = true;
-            core.Settings.IsWebMessageEnabled = true;
-            core.Settings.AreHostObjectsAllowed = false;
-            core.NavigationStarting += (_, args) =>
+            if (viewStopped)
+                return;
+
+            viewStopped = true;
+            view.Visibility = Visibility.Collapsed;
+            try { view.Dispose(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { Debug.WriteLine(ex); }
+        }
+
+        void ShowNotice(string message, string detail)
+        {
+            // Run after WebView2 returns from its callback before disposing the controller.
+            popup.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
             {
-                if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var target) &&
-                    target.Scheme.Equals("chrome-extension", StringComparison.OrdinalIgnoreCase) &&
-                    target.Host.Equals(extension.Id, StringComparison.OrdinalIgnoreCase))
+                if (popupClosed || viewStopped)
                     return;
 
-                args.Cancel = true;
-                if (Uri.TryCreate(args.Uri, UriKind.Absolute, out target) && target.Scheme is "http" or "https")
+                App.WriteCrashLog("ExtensionPopup", new InvalidOperationException($"ExtensionId={extensionId}; {detail}"));
+                StopView();
+                notice.Text = message;
+                notice.Visibility = Visibility.Visible;
+                StatusText.Text = message;
+            }));
+        }
+
+        void OpenExternalLink(Uri target)
+        {
+            popup.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+            {
+                if (popupClosed || viewStopped || _closeAfterSave)
+                    return;
+
+                try
                 {
                     OpenAddressInNewTab(sourceTab, target.AbsoluteUri);
                     StatusText.Text = "Link externo aberto em uma guia do Neura Play";
                 }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    StatusText.Text = "Não foi possível abrir o link em uma guia do Neura Play";
+                    Debug.WriteLine(ex);
+                }
+            }));
+        }
+
+        popup.Closed += (_, _) =>
+        {
+            popupClosed = true;
+            StopView();
+        };
+
+        try
+        {
+            popup.Show();
+            StatusText.Text = $"Abrindo {extensionName} em uma janela pop-up…";
+            var environment = await GetProfileEnvironmentAsync(sourceTab.ProfileRuntime);
+            if (popupClosed)
+                return;
+
+            await view.EnsureCoreWebView2Async(environment);
+            if (popupClosed)
+                return;
+
+            var core = view.CoreWebView2;
+            core.Settings.IsBuiltInErrorPageEnabled = true;
+            core.Settings.IsWebMessageEnabled = false;
+            core.Settings.AreHostObjectsAllowed = false;
+            core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
+            core.NavigationStarting += (_, args) =>
+            {
+                if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var target) && IsExtensionPage(target))
+                    return;
+
+                args.Cancel = true;
+                if (args.IsUserInitiated && target?.Scheme is "http" or "https")
+                    OpenExternalLink(target);
             };
             core.NavigationCompleted += (_, args) =>
             {
                 if (args.IsSuccess)
-                {
-                    StatusText.Text = $"{extension.Name} aberto em uma janela pop-up";
-                    return;
-                }
-
-                StatusText.Text = $"A interface de {extension.Name} não carregou; o Neura Play continua aberto.";
-                if (popup.IsVisible)
-                    popup.Dispatcher.BeginInvoke(new Action(popup.Close));
+                    StatusText.Text = $"{extensionName} aberto em uma janela pop-up";
+                else if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                    ShowNotice($"O WebView2 não conseguiu carregar a interface de {extensionName}.",
+                        $"NavigationFailed={args.WebErrorStatus}");
             };
             core.NewWindowRequested += (_, args) =>
             {
                 args.Handled = true;
-                if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var target) && target.Scheme is "http" or "https")
+                if (!Uri.TryCreate(args.OriginalSourceFrameInfo?.Source, UriKind.Absolute, out var initiator) ||
+                    !IsExtensionPage(initiator) ||
+                    !Uri.TryCreate(args.Uri, UriKind.Absolute, out var target))
+                    return;
+
+                if (IsExtensionPage(target))
                 {
-                    try { OpenAddressInNewTab(sourceTab, target.AbsoluteUri); }
-                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    popup.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
                     {
-                        StatusText.Text = "Não foi possível abrir o link em uma guia do Neura Play";
-                        Debug.WriteLine($"Não foi possível abrir link externo da extensão: {ex}");
-                    }
-                }
-            };
-            core.WindowCloseRequested += (_, _) => popup.Close();
-            core.ProcessFailed += (_, args) =>
-            {
-                App.WriteCrashLog("ExtensionPopup", new InvalidOperationException(
-                    $"ProcessFailedKind={args.ProcessFailedKind}; ExtensionId={extension.Id}"));
-                if (popup.IsVisible)
-                {
-                    popup.Dispatcher.BeginInvoke(new Action(() =>
-                    {
-                        StatusText.Text = $"A interface de {extension.Name} falhou; a janela foi fechada e as outras abas foram preservadas.";
-                        popup.Close();
+                        if (popupClosed || viewStopped)
+                            return;
+
+                        try
+                        {
+                            if (!string.Equals(core.Source, target.AbsoluteUri, StringComparison.Ordinal))
+                                core.Navigate(target.AbsoluteUri);
+                        }
+                        catch (Exception ex) when (ex is not OutOfMemoryException)
+                        {
+                            ShowNotice($"Não foi possível abrir a próxima tela de {extensionName}.",
+                                $"InternalNavigationFailed=0x{ex.HResult:X8}");
+                        }
                     }));
                 }
+                else if (args.IsUserInitiated && target.Scheme is "http" or "https")
+                    OpenExternalLink(target);
+            };
+            core.WindowCloseRequested += (_, _) =>
+                ShowNotice($"{extensionName} encerrou sua interface. Feche esta janela e abra a extensão novamente pelo gerenciador.",
+                    "WindowCloseRequested");
+            core.ProcessFailed += (_, args) =>
+            {
+                if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)
+                    ShowNotice($"O motor WebView2 falhou ao exibir {extensionName}. Feche esta janela para voltar ao navegador.",
+                        $"ProcessFailedKind={args.ProcessFailedKind}; Reason={args.Reason}; ExitCode={args.ExitCode}");
             };
             core.Navigate(uri.AbsoluteUri);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            StatusText.Text = $"Não foi possível abrir {extension.Name}: {ex.Message}";
             if (popup.IsVisible)
-                popup.Close();
+                ShowNotice($"Não foi possível iniciar a interface de {extensionName}.", $"InitializationFailed=0x{ex.HResult:X8}");
+            else if (!popupClosed)
+                StatusText.Text = $"Não foi possível abrir a janela de {extensionName}";
         }
     }
 
