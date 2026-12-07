@@ -18,6 +18,14 @@ Navegador para Windows com abas, favoritos, histórico e recursos voltados a jog
 - Modo gamer opcional que define os processos WebView2 como “Acima do normal”. Isso não garante mais FPS e pode reduzir a resposta de outros programas.
 - Cofre de senhas do Neura Play, com adição manual, importação de CSV do Chrome e backup manual criptografado de favoritos e senhas.
 
+## Segurança e limites
+
+O conteúdo web usa o Microsoft Edge WebView2 Evergreen Runtime, que recebe atualizações do mecanismo e correções de segurança da Microsoft. Uma atualização baixada enquanto o Neura Play está aberto só será usada depois que o navegador for reiniciado. O motor é compartilhado com o Edge, mas o Neura Play tem sua própria interface e precisa definir as políticas do aplicativo; isso não torna todos os recursos de proteção e gerenciamento do Edge automaticamente disponíveis aqui. [Documentação do runtime Evergreen](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution) · [Boas práticas de segurança do WebView2](https://learn.microsoft.com/microsoft-edge/webview2/concepts/security).
+
+O Neura Play pede confirmação para câmera, microfone, localização, notificações, leitura da área de transferência, múltiplos downloads automáticos, acesso a arquivos e sensores. A solicitação só pode ser aceita quando parte de HTTPS (ou localhost) e de uma ação recente do usuário; a decisão vale apenas para aquela solicitação e não fica gravada no perfil. Aberturas de outros aplicativos por links externos também exigem confirmação, e links de páginas web para arquivos locais são bloqueados. A validação TLS padrão do WebView2 permanece ativa: o Neura Play não ignora erros de certificado.
+
+Para compatibilidade com jogos, scripts e recursos web continuam habilitados; o Neura também usa mensagens web para o preenchimento de senhas, validando a origem HTTPS antes de agir. Isso reduz pedidos inesperados de acesso e ações silenciosas do site, mas não elimina vulnerabilidades do navegador ou golpes em páginas. Mantenha o Windows e o WebView2 atualizados e continue usando o Microsoft Defender ou outra proteção do Windows.
+
 ## Backup manual em outro PC
 
 O Neura Play não entra na conta Google nem se conecta à API do Drive. O botão **Exportar backup** cria um arquivo `.npvault` criptografado; você pode enviá-lo manualmente pelo site do Google Drive, por um pendrive ou por outro meio. No outro PC, baixe o arquivo, abra **Cofre Neura > Restaurar backup** e digite a senha mestra usada para criá-lo. A restauração mescla os favoritos e as senhas do arquivo com os dados locais.

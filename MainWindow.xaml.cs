@@ -569,6 +569,8 @@ public partial class MainWindow : Window
                 return;
             view.CoreWebView2.Settings.IsZoomControlEnabled = true;
             view.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled = true;
+            view.CoreWebView2.Settings.AreHostObjectsAllowed = false;
+            view.CoreWebView2.Settings.IsBuiltInErrorPageEnabled = true;
             view.CoreWebView2.Settings.IsWebMessageEnabled = true;
             view.CoreWebView2.Settings.IsPasswordAutosaveEnabled = !tab.IsPrivate && _passwordAutosaveEnabled;
             view.CoreWebView2.Settings.IsGeneralAutofillEnabled = !tab.IsPrivate;
@@ -580,6 +582,8 @@ public partial class MainWindow : Window
             view.CoreWebView2.NavigationStarting += (_, args) => OnNavigationStarting(tab, args);
             view.CoreWebView2.NavigationCompleted += (_, args) => OnNavigationCompleted(tab, args);
             view.CoreWebView2.WebMessageReceived += (_, args) => OnWebMessageReceived(tab, args);
+            view.CoreWebView2.PermissionRequested += (_, args) => OnPermissionRequested(tab, args);
+            view.CoreWebView2.LaunchingExternalUriScheme += (_, args) => OnLaunchingExternalUriScheme(tab, args);
             view.CoreWebView2.NewWindowRequested += (_, args) => OnNewWindowRequested(tab, args);
             view.CoreWebView2.WindowCloseRequested += (_, _) => OnWindowCloseRequested(tab);
             view.CoreWebView2.ProcessFailed += (_, args) => OnProcessFailed(tab, args);
@@ -629,6 +633,23 @@ public partial class MainWindow : Window
             _passwordSuggestionMenu.IsOpen = false;
         if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "file")
         {
+            if (uri.Scheme == Uri.UriSchemeFile)
+            {
+                var currentSource = tab.WebView?.CoreWebView2.Source;
+                var currentIsWeb = IsWebUri(currentSource) ||
+                    (tab.OpenerTab is { IsClosed: false, WebView: not null } opener && IsWebUri(opener.WebView.CoreWebView2.Source));
+                var explicitlyOpened = string.Equals(tab.PendingAddressBarFileNavigation, uri.AbsoluteUri, StringComparison.OrdinalIgnoreCase);
+                if (explicitlyOpened)
+                    tab.PendingAddressBarFileNavigation = null;
+                if (currentIsWeb && !explicitlyOpened)
+                {
+                    args.Cancel = true;
+                    if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+                        StatusText.Text = "Arquivo local bloqueado: abra-o pela barra de endereço";
+                    return;
+                }
+            }
+
             tab.Url = uri.AbsoluteUri;
             if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
                 AddressBox.Text = uri.AbsoluteUri;
@@ -646,6 +667,73 @@ public partial class MainWindow : Window
             StatusText.Text = "Carregando…";
             UpdatePasswordFillButton();
         }
+    }
+
+    private void OnPermissionRequested(BrowserTab tab, CoreWebView2PermissionRequestedEventArgs args)
+    {
+        args.SavesInProfile = false;
+        var permission = args.PermissionKind switch
+        {
+            CoreWebView2PermissionKind.Camera => "usar a câmera",
+            CoreWebView2PermissionKind.Microphone => "usar o microfone",
+            CoreWebView2PermissionKind.Geolocation => "acessar sua localização",
+            CoreWebView2PermissionKind.Notifications => "enviar notificações",
+            CoreWebView2PermissionKind.ClipboardRead => "ler o conteúdo copiado",
+            CoreWebView2PermissionKind.MultipleAutomaticDownloads => "baixar vários arquivos automaticamente",
+            CoreWebView2PermissionKind.FileReadWrite => "ler ou gravar arquivos do computador",
+            CoreWebView2PermissionKind.OtherSensors => "acessar sensores do dispositivo",
+            CoreWebView2PermissionKind.MidiSystemExclusiveMessages => "acessar dispositivos MIDI",
+            _ => null
+        };
+
+        // Leave lower-risk WebView2 features at their runtime defaults to avoid breaking games and web apps.
+        if (permission is null)
+            return;
+
+        if (!args.IsUserInitiated || !Uri.TryCreate(args.Uri, UriKind.Absolute, out var origin) ||
+            (origin.Scheme != Uri.UriSchemeHttps && !(origin.Scheme == Uri.UriSchemeHttp && origin.IsLoopback)))
+        {
+            args.State = CoreWebView2PermissionState.Deny;
+            if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+                StatusText.Text = $"Pedido para {permission} bloqueado: requer origem segura e uma ação sua";
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            this,
+            $"{origin.IdnHost} pediu permissão para {permission}.\n\nA permissão vale apenas para esta solicitação e não será salva no perfil.",
+            "Permissão do site",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+        args.State = answer == MessageBoxResult.Yes ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
+    }
+
+    private static bool IsWebUri(string? address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+    private void OnLaunchingExternalUriScheme(BrowserTab tab, CoreWebView2LaunchingExternalUriSchemeEventArgs args)
+    {
+        args.Cancel = true;
+        if (!args.IsUserInitiated || !Uri.TryCreate(args.Uri, UriKind.Absolute, out var target))
+        {
+            if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+                StatusText.Text = "Abertura de aplicativo externo bloqueada: não foi iniciada por você";
+            return;
+        }
+
+        var origin = Uri.TryCreate(args.InitiatingOrigin, UriKind.Absolute, out var source)
+            ? source.IdnHost
+            : "esta página";
+        var answer = MessageBox.Show(
+            this,
+            $"{origin} quer abrir outro aplicativo pelo protocolo {target.Scheme}:.\n\nSó permita se você esperava essa ação. O Neura não consegue verificar o aplicativo que será aberto.",
+            "Abrir aplicativo externo?",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+        args.Cancel = answer != MessageBoxResult.Yes;
     }
 
     private void OnWebMessageReceived(BrowserTab tab, CoreWebView2WebMessageReceivedEventArgs args)
@@ -2449,6 +2537,9 @@ public partial class MainWindow : Window
         if (Tabs.SelectedItem is not TabItem selected || selected.Tag is not BrowserTab tab)
             return;
         var target = ResolveAddress(text);
+        tab.PendingAddressBarFileNavigation = Uri.TryCreate(target, UriKind.Absolute, out var targetUri) && targetUri.Scheme == Uri.UriSchemeFile
+            ? targetUri.AbsoluteUri
+            : null;
         tab.Url = target;
         if (tab.WebView is null)
             _ = EnsureTabLoadedAsync(tab);
