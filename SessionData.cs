@@ -110,6 +110,9 @@ internal sealed class BrowserTab
     public Task? LoadTask { get; set; }
     public int RecoveryAttempts { get; set; }
     public string? LastInternalUrl { get; set; }
+    public string? SettingsReturnUrl { get; set; }
+    public string? SettingsMessageToken { get; set; }
+    public string? ExtensionId { get; set; }
     public string? PendingAddressBarFileNavigation { get; set; }
     public EventHandler<CoreWebView2WebResourceRequestedEventArgs>? AdBlockResourceRequestedHandler { get; set; }
     public string? PrivateUserDataPath { get; set; }
@@ -120,5 +123,10 @@ internal sealed class BrowserTab
     public bool IsStartPage => string.IsNullOrWhiteSpace(Url) || Url is "about:ultra-start" or "about:neura-home";
     public bool IsHistoryPage => Url == "about:neura-history";
     public bool IsFavoritesPage => Url == "about:neura-favorites";
-    public bool IsInternalPage => IsStartPage || IsHistoryPage || IsFavoritesPage;
+    public bool IsSettingsPage => Url == "about:neura-settings";
+    public bool IsExtensionPage => ExtensionId is not null &&
+        Uri.TryCreate(Url, UriKind.Absolute, out var extensionUri) &&
+        extensionUri.Scheme.Equals("chrome-extension", StringComparison.OrdinalIgnoreCase) &&
+        extensionUri.Host.Equals(ExtensionId, StringComparison.OrdinalIgnoreCase);
+    public bool IsInternalPage => IsStartPage || IsHistoryPage || IsFavoritesPage || IsSettingsPage;
 }

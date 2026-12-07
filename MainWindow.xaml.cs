@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private const string StartPageUrl = "about:neura-home";
     private const string HistoryPageUrl = "about:neura-history";
     private const string FavoritesPageUrl = "about:neura-favorites";
+    private const string SettingsPageUrl = "about:neura-settings";
     private const string RuntimeUrl = "https://developer.microsoft.com/microsoft-edge/webview2/";
     private readonly List<BrowserTab> _tabs = [];
     private readonly SemaphoreSlim _localSaveLock = new(1, 1);
@@ -823,7 +824,7 @@ public partial class MainWindow : Window
         RequestSave();
     }
 
-    private BrowserTab CreateTab(string url, string title, bool select, bool isPrivate = false, BrowserProfile? profile = null, BrowserProfileRuntime? runtime = null)
+    private BrowserTab CreateTab(string url, string title, bool select, bool isPrivate = false, BrowserProfile? profile = null, BrowserProfileRuntime? runtime = null, string? extensionId = null)
     {
         profile ??= _activeBrowserProfile;
         runtime ??= _profileRuntime ?? BrowserProfileRuntimeStore.GetOrCreate(profile.Id, new SessionData());
@@ -846,7 +847,8 @@ public partial class MainWindow : Window
             ProfileRuntime = runtime,
             Url = string.IsNullOrWhiteSpace(url) ? StartPageUrl : url,
             Title = string.IsNullOrWhiteSpace(title) ? "Nova aba" : title,
-            IsPrivate = isPrivate
+            IsPrivate = isPrivate,
+            ExtensionId = extensionId
         };
         tab.Item = CreateTabItem(tab);
         tab.Item.ToolTip = tab.Title;
@@ -1064,7 +1066,7 @@ public partial class MainWindow : Window
         BrowserSurface.Children.Clear();
         BrowserSurface.Children.Add(tab.Surface);
         UpdateAddressBar(tab);
-        var displayTitle = tab.IsHistoryPage ? "Histórico" : tab.IsFavoritesPage ? "Favoritos" : tab.IsStartPage ? "Painel Neura Play" : tab.Title;
+        var displayTitle = tab.IsHistoryPage ? "Histórico" : tab.IsFavoritesPage ? "Favoritos" : tab.IsSettingsPage ? "Configurações" : tab.IsStartPage ? "Painel Neura Play" : tab.Title;
         var modePrefix = tab.IsPrivate ? "Anônima · " : "";
         Title = tab.IsInternalPage ? $"{modePrefix}Neura Play" : $"{modePrefix}{displayTitle} — Neura Play";
         CaptionTitle.Text = modePrefix + displayTitle;
@@ -1115,7 +1117,7 @@ public partial class MainWindow : Window
             view.CoreWebView2.Settings.IsGeneralAutofillEnabled = !tab.IsPrivate;
             // WebView2 requires WebResourceRequested filters/handlers to be attached after
             // assigning a CoreWebView2 as NewWindow. The popup handler configures them afterward.
-            if (!tab.IsPopupTargetPending)
+            if (!tab.IsPopupTargetPending && !tab.IsExtensionPage)
                 await ConfigureAdBlockingAsync(tab, view.CoreWebView2, GetWebViewDataPath(tab));
             if (tab.IsClosed)
                 return;
@@ -1152,6 +1154,11 @@ public partial class MainWindow : Window
                 tab.LastInternalUrl = FavoritesPageUrl;
                 view.CoreWebView2.NavigateToString(CreateFavoritesPageHtml(tab.ProfileRuntime));
             }
+            else if (tab.IsSettingsPage)
+            {
+                tab.LastInternalUrl = SettingsPageUrl;
+                view.CoreWebView2.NavigateToString(CreateSettingsPageHtml(tab));
+            }
             else
                 view.CoreWebView2.Navigate(NormalizeSavedAddress(tab.Url));
 
@@ -1174,8 +1181,24 @@ public partial class MainWindow : Window
     {
         if (_passwordSuggestionMenu?.IsOpen == true)
             _passwordSuggestionMenu.IsOpen = false;
-        if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "file")
+        if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var extensionUri) && extensionUri.Scheme.Equals("chrome-extension", StringComparison.OrdinalIgnoreCase))
         {
+            if (tab.ExtensionId is null || !extensionUri.Host.Equals(tab.ExtensionId, StringComparison.OrdinalIgnoreCase))
+            {
+                args.Cancel = true;
+                if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+                    StatusText.Text = "Navegação para outra extensão foi bloqueada";
+                return;
+            }
+
+            tab.Url = extensionUri.AbsoluteUri;
+            if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+                AddressBox.Text = extensionUri.AbsoluteUri;
+            RequestSave();
+        }
+        else if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "file")
+        {
+            tab.ExtensionId = null;
             if (uri.Scheme == Uri.UriSchemeFile)
             {
                 var currentSource = tab.WebView?.CoreWebView2.Source;
@@ -1279,10 +1302,15 @@ public partial class MainWindow : Window
         args.Cancel = answer != MessageBoxResult.Yes;
     }
 
-    private void OnWebMessageReceived(BrowserTab tab, CoreWebView2WebMessageReceivedEventArgs args)
+    private async void OnWebMessageReceived(BrowserTab tab, CoreWebView2WebMessageReceivedEventArgs args)
     {
         if (tab.IsPrivate)
             return;
+        if (tab.IsSettingsPage)
+        {
+            await HandleSettingsPageMessageAsync(tab, args);
+            return;
+        }
         if (tab.IsHistoryPage && string.Equals(args.WebMessageAsJson, "\"clear-history\"", StringComparison.Ordinal))
         {
             ClearHistoryFromPage(tab);
@@ -1558,8 +1586,11 @@ public partial class MainWindow : Window
             else
             {
                 tab.RecoveryAttempts = 0;
-                AddHistoryEntry(tab);
-                _ = InstallPasswordSuggestionListenerAsync(tab);
+                if (!tab.IsExtensionPage)
+                {
+                    AddHistoryEntry(tab);
+                    _ = InstallPasswordSuggestionListenerAsync(tab);
+                }
                 if (_gamerMode)
                     ApplyGamerPriority();
                 if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
@@ -1589,8 +1620,15 @@ public partial class MainWindow : Window
             return;
         try
         {
-            if (Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "file")
+            if (Uri.TryCreate(source, UriKind.Absolute, out var extensionUri) &&
+                extensionUri.Scheme.Equals("chrome-extension", StringComparison.OrdinalIgnoreCase) &&
+                tab.ExtensionId is not null && extensionUri.Host.Equals(tab.ExtensionId, StringComparison.OrdinalIgnoreCase))
+                tab.Url = extensionUri.AbsoluteUri;
+            else if (Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "file")
+            {
+                tab.ExtensionId = null;
                 tab.Url = uri.AbsoluteUri;
+            }
             else if (source.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase) && tab.LastInternalUrl is not null)
                 tab.Url = tab.LastInternalUrl;
             UpdateAddressBar(tab);
@@ -1801,7 +1839,8 @@ public partial class MainWindow : Window
 
     private void OnProcessFailed(BrowserTab tab, CoreWebView2ProcessFailedEventArgs args)
     {
-        App.WriteCrashLog("WebView2", new InvalidOperationException($"ProcessFailedKind={args.ProcessFailedKind}"));
+        App.WriteCrashLog("WebView2", new InvalidOperationException(
+            $"ProcessFailedKind={args.ProcessFailedKind}; ExtensionPage={tab.IsExtensionPage}; ExtensionId={tab.ExtensionId ?? "none"}"));
         if (_recovering)
             return;
 
@@ -1814,6 +1853,17 @@ public partial class MainWindow : Window
 
         if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
         {
+            if (tab.IsExtensionPage)
+            {
+                QuarantineFailedExtensionTab(tab);
+                try
+                {
+                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => _ = RecreateTabAfterFailureAsync(tab)));
+                }
+                catch (InvalidOperationException) { }
+                return;
+            }
+
             tab.RecoveryAttempts++;
             if (tab.RecoveryAttempts > 3)
             {
@@ -1862,6 +1912,9 @@ public partial class MainWindow : Window
         StatusText.Text = "O motor do navegador falhou; recuperando abas…";
         try
         {
+            foreach (var extensionTab in _tabs.Where(item => item.IsExtensionPage).ToArray())
+                QuarantineFailedExtensionTab(extensionTab);
+
             foreach (var tab in _tabs)
                 DisposeTabWebView(tab);
 
@@ -1878,7 +1931,9 @@ public partial class MainWindow : Window
             _environment = await GetProfileEnvironmentAsync(_profileRuntime!);
             if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab activeTab)
                 await EnsureTabLoadedAsync(activeTab);
-            StatusText.Text = "Abas recuperadas após falha do motor";
+            StatusText.Text = _tabs.Any(item => item.Title.EndsWith("· encerrada", StringComparison.Ordinal))
+                ? "Motor recuperado; a guia da extensão que falhou foi fechada."
+                : "Abas recuperadas após falha do motor";
         }
         catch (Exception ex)
         {
@@ -1889,6 +1944,29 @@ public partial class MainWindow : Window
         {
             _recovering = false;
         }
+    }
+
+    private void QuarantineFailedExtensionTab(BrowserTab tab)
+    {
+        if (!tab.IsExtensionPage)
+            return;
+
+        var extensionName = tab.Title;
+        tab.ExtensionId = null;
+        tab.Url = StartPageUrl;
+        tab.Title = $"{extensionName} · encerrada";
+        tab.TitleBlock.Text = tab.Title;
+        tab.Item.ToolTip = $"{tab.Title}. A interface da extensão foi fechada após falha do motor.";
+        tab.LastInternalUrl = StartPageUrl;
+        tab.RecoveryAttempts = 0;
+        if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+        {
+            StatusText.Text = $"A interface de {extensionName} causou uma falha no motor; a aba foi isolada e o Neura Play está recuperando as demais.";
+            Title = "Neura Play";
+            CaptionTitle.Text = tab.Title;
+            UpdateAddressBar(tab);
+        }
+        RequestSave();
     }
 
     private void DisposeTabWebView(BrowserTab tab)
@@ -2365,7 +2443,9 @@ public partial class MainWindow : Window
 
     private void Gamer_Click(object sender, RoutedEventArgs e) => SetGamerMode(!_gamerMode);
 
-    private async void AdBlock_Click(object sender, RoutedEventArgs e)
+    private async void AdBlock_Click(object sender, RoutedEventArgs e) => await ToggleAdBlockAsync();
+
+    private async Task ToggleAdBlockAsync()
     {
         _adBlockEnabled = !_adBlockEnabled;
         var activeProfileId = _activeBrowserProfile.Id;
@@ -2399,29 +2479,43 @@ public partial class MainWindow : Window
 
     private async void SiteAdBlock_Click(object sender, RoutedEventArgs e)
     {
-        if (Tabs.SelectedItem is not TabItem selected || selected.Tag is not BrowserTab tab || tab.IsPrivate || !_adBlockEnabled)
+        if (Tabs.SelectedItem is not TabItem selected || selected.Tag is not BrowserTab tab)
             return;
 
-        var host = AdBlockRules.GetHostname(tab.WebView?.CoreWebView2.Source ?? tab.Url);
+        await ToggleSiteAdBlockForTabAsync(tab, GetSiteAdBlockAddress(tab));
+    }
+
+    private string? GetSiteAdBlockAddress(BrowserTab tab) => tab.IsSettingsPage
+        ? tab.SettingsReturnUrl
+        : tab.WebView?.CoreWebView2.Source ?? tab.Url;
+
+    private async Task ToggleSiteAdBlockForTabAsync(BrowserTab tab, string? address)
+    {
+        if (tab.IsPrivate || !tab.ProfileRuntime.AdBlockEnabled)
+            return;
+
+        var host = AdBlockRules.GetHostname(address);
         if (host is null)
             return;
 
-        var state = _adBlockStates.TryGetValue(WebViewDataPath, out var profileState) ? profileState : null;
+        var profilePath = GetWebViewDataPath(tab);
+        var state = _adBlockStates.TryGetValue(profilePath, out var profileState) ? profileState : null;
         if (state?.Resolved != true)
             return;
 
-        var allowedHost = AdBlockRules.FindAllowedSite(tab.WebView?.CoreWebView2.Source ?? tab.Url, _adBlockAllowedSites);
+        var allowedSites = tab.ProfileRuntime.AdBlockAllowedSites;
+        var allowedHost = AdBlockRules.FindAllowedSite(address, allowedSites);
         try
         {
             if (allowedHost is null)
             {
                 if (state.Extension is not null)
                     await SetExtensionFilteringModeAsync(state.Extension, host, 0);
-                foreach (var descendant in _adBlockAllowedSites.Where(savedHost =>
+                foreach (var descendant in allowedSites.Where(savedHost =>
                     !string.Equals(savedHost, host, StringComparison.OrdinalIgnoreCase) &&
                     AdBlockRules.IsHostnameWithin(savedHost, host)).ToArray())
-                    _adBlockAllowedSites.Remove(descendant);
-                _adBlockAllowedSites.Add(host);
+                    allowedSites.Remove(descendant);
+                allowedSites.Add(host);
                 StatusText.Text = $"Anúncios permitidos em {host} e subdomínios. Recarregue quando for seguro.";
             }
             else
@@ -2433,7 +2527,7 @@ public partial class MainWindow : Window
                         throw new InvalidDataException("O uBlock Lite não retornou o modo padrão de filtragem.");
                     await SetExtensionFilteringModeAsync(state.Extension, allowedHost, defaultMode);
                 }
-                _adBlockAllowedSites.Remove(allowedHost);
+                allowedSites.Remove(allowedHost);
                 StatusText.Text = $"Bloqueio reativado em {allowedHost} e subdomínios. Recarregue quando for seguro.";
             }
 
@@ -2453,30 +2547,43 @@ public partial class MainWindow : Window
             return;
 
         var tab = (Tabs.SelectedItem as TabItem)?.Tag as BrowserTab;
-        var address = tab?.WebView?.CoreWebView2.Source ?? tab?.Url;
+        var address = tab is null ? null : GetSiteAdBlockAddress(tab);
         var host = AdBlockRules.GetHostname(address);
-        var allowedHost = tab?.IsPrivate == true ? null : AdBlockRules.FindAllowedSite(address, _adBlockAllowedSites);
-        var state = tab is { IsPrivate: false } && _adBlockStates.TryGetValue(WebViewDataPath, out var profileState)
+        var allowedHost = tab?.IsPrivate == true ? null : AdBlockRules.FindAllowedSite(address, tab?.ProfileRuntime.AdBlockAllowedSites ?? _adBlockAllowedSites);
+        var state = tab is { IsPrivate: false } && _adBlockStates.TryGetValue(GetWebViewDataPath(tab), out var profileState)
             ? profileState
             : null;
-        var canChange = tab is { IsPrivate: false } && host is not null && _adBlockEnabled && state?.Resolved == true;
+        var canChange = tab is { IsPrivate: false } && host is not null && tab.ProfileRuntime.AdBlockEnabled && state?.Resolved == true;
 
         SiteAdBlockButton.IsEnabled = canChange;
+        SiteAdBlockButton.Foreground = new SolidColorBrush(!canChange
+            ? Color.FromRgb(96, 116, 136)
+            : allowedHost is null
+                ? Color.FromRgb(105, 203, 255)
+                : Color.FromRgb(255, 190, 91));
         SiteAdBlockLabel.Text = allowedHost is null ? "Desativar neste site" : "Ativar bloqueio neste site";
         SiteAdBlockDescription.Text = tab?.IsPrivate == true
             ? "Ajuste por site indisponível na guia anônima."
             : host is null
                 ? "Abra um site para ajustar os anúncios."
-                : !_adBlockEnabled
+            : tab?.ProfileRuntime.AdBlockEnabled != true
                     ? "Ligue o bloqueador geral para ajustar este site."
                     : state?.Resolved != true
                         ? "Aguardando o bloqueador ficar pronto…"
                         : allowedHost is null
                             ? $"Anúncios bloqueados em {host}; clique para permitir."
                             : $"Anúncios permitidos em {allowedHost} e subdomínios.";
-        SiteAdBlockButton.ToolTip = allowedHost is null
-            ? "Permitir anúncios neste domínio e nos subdomínios. A preferência fica salva neste perfil."
-            : "Remover a exceção e bloquear anúncios neste domínio e nos subdomínios.";
+        SiteAdBlockButton.ToolTip = tab?.IsPrivate == true
+            ? "Controle de anúncios desta página: indisponível em guia anônima."
+            : host is null
+                ? "Controle de anúncios desta página: abra um site para desativar ou reativar o bloqueio."
+                : tab?.ProfileRuntime.AdBlockEnabled != true
+                    ? $"Controle de anúncios de {host}: ative o bloqueador geral em Configurações para desativar ou reativar nesta página."
+                    : state?.Resolved != true
+                        ? $"Controle de anúncios de {host}: o bloqueador está carregando."
+                        : allowedHost is null
+                            ? $"Anúncios bloqueados em {host}. Clique para desativar o bloqueio e permitir anúncios nesta página."
+                            : $"Anúncios permitidos em {allowedHost}. Clique para reativar o bloqueio nesta página.";
     }
 
     private async Task SetExtensionFilteringModeAsync(CoreWebView2BrowserExtension extension, string hostname, int mode)
@@ -4004,8 +4111,8 @@ public partial class MainWindow : Window
                 var runtime = profileTabList[0].ProfileRuntime;
                 var savedTabs = profileTabList.Select(tab => new SavedTab
                 {
-                    Url = tab.IsStartPage ? "" : tab.Url,
-                    Title = tab.Title
+                    Url = tab.IsStartPage || tab.IsExtensionPage ? "" : tab.Url,
+                    Title = tab.IsExtensionPage ? "Nova aba" : tab.Title
                 }).ToList();
                 var selectedTab = windows.Select(window => (window.Tabs.SelectedItem as TabItem)?.Tag as BrowserTab)
                     .FirstOrDefault(tab => tab is not null && tab.Profile.Id.Equals(profileTabs.Key, StringComparison.OrdinalIgnoreCase));
@@ -4256,7 +4363,7 @@ public partial class MainWindow : Window
         @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
         </style></head><body><main>
         <section class="hero"><div class="welcome"><div class="eyebrow">Painel de navegação</div><h1 class="title">Neura <span>Play</span></h1><div class="statusline"><div class="statusring">N</div><div class="statuscopy"><b>Pronto para navegar</b><small>Abas e jogos em um só lugar.</small></div></div>
-        <form class="search" action="{{searchEndpoint}}" method="get"><input name="q" autofocus placeholder="Pesquisar na web ou digitar endereço" aria-label="Pesquisar"><button type="submit">Pesquisar&nbsp; ↗</button></form><div class="searchnote">BUSCAR COM <b>{{searchEngine}}</b> · ALTERE PELO MENU LATERAL</div></div>
+        <form class="search" action="{{searchEndpoint}}" method="get"><input name="q" autofocus placeholder="Pesquisar na web ou digitar endereço" aria-label="Pesquisar"><button type="submit">Pesquisar&nbsp; ↗</button></form><div class="searchnote">BUSCAR COM <b>{{searchEngine}}</b> · ALTERE EM CONFIGURAÇÕES</div></div>
         <aside class="promo"><svg class="promoicon" viewBox="0 0 256 256" aria-hidden="true"><defs><linearGradient id="neura" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8ad7ff"/><stop offset=".55" stop-color="#348cf5"/><stop offset="1" stop-color="#2f62ec"/></linearGradient></defs><path d="M54 190V66h37l74 88V66h37v124h-36L91 102v88z" fill="url(#neura)"/></svg><div class="eyebrow">Neura gaming</div><h2>Jogue direto no navegador.</h2><p>Abra jogos web com suporte a HTML5, WebGL e WebAssembly pelo motor Edge WebView2.</p><a class="primary" href="https://www.crazygames.com" target="_blank">EXPLORAR JOGOS&nbsp; ↗</a></aside></section>
         <section class="stats"><div class="stat"><small>ABAS ABERTAS</small><b>{{tabCount}}</b><span>Sem limite artificial de abas</span></div><div class="stat"><small>MECANISMO DE BUSCA</small><b><em>{{searchEngine}}</em></b><span>Você escolhe no menu lateral</span></div><div class="stat"><small>MODO GAMER</small><b><em>{{gamerState}}</em></b><span>{{gamerDescription}}</span></div></section>
         <section class="quick"><div class="quickhead"><h2>Acesso rápido</h2><span>Destinos de jogos populares</span></div><div class="games"><a class="game" href="https://www.roblox.com" target="_blank"><span class="gameicon">R</span><span class="gamecopy"><b>Roblox</b><small>Experiências e jogos</small></span></a><a class="game" href="https://www.crazygames.com" target="_blank"><span class="gameicon">CG</span><span class="gamecopy"><b>CrazyGames</b><small>Jogos no navegador</small></span></a><a class="game" href="https://poki.com" target="_blank"><span class="gameicon">P</span><span class="gamecopy"><b>Poki</b><small>Jogue sem instalar</small></span></a><a class="game" href="https://itch.io/games" target="_blank"><span class="gameicon">i</span><span class="gamecopy"><b>itch.io</b><small>Jogos independentes</small></span></a></div></section>

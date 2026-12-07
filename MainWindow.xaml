@@ -150,66 +150,43 @@
                             <Button Style="{StaticResource SidebarButton}" Click="Games_Click">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE7FC;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Jogos"/></StackPanel>
                             </Button>
-                            <Button Style="{StaticResource SidebarButton}" Click="NewTab_Click">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8A5;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Nova aba"/></StackPanel>
-                            </Button>
-                            <Button Style="{StaticResource SidebarButton}" Click="NewPrivateTab_Click" ToolTip="Abre uma guia temporária, sem histórico ou preenchimento de senhas (Ctrl+Shift+N)">
+                            <Button Style="{StaticResource SidebarButton}" Click="NewPrivateTab_Click" ToolTip="Abre uma guia temporária; Ctrl+Shift+N">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" Foreground="#70CEFF" Width="27" FontSize="15"/><TextBlock Text="Guia anônima"/></StackPanel>
                             </Button>
 
                             <TextBlock Text="NAVEGAÇÃO" Foreground="#6E91B3" FontSize="9" FontWeight="Bold" Margin="8,17,0,8"/>
-                            <Button x:Name="SearchEngineButton" Style="{StaticResource SidebarButton}" Click="SearchEngine_Click">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock x:Name="SearchEngineLabel" Text="Google"/></StackPanel>
-                            </Button>
                             <Button Style="{StaticResource SidebarButton}" Click="History_Click">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Histórico"/></StackPanel>
                             </Button>
                             <Button Style="{StaticResource SidebarButton}" Click="Favorites_Click">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE734;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Favoritos"/></StackPanel>
                             </Button>
-                            <Button x:Name="PasswordSaveButton" Style="{StaticResource SidebarButton}" Click="PasswordAutosave_Click" ToolTip="Salvar e preencher senhas no perfil local do Neura Play; não sincroniza com o Google Password Manager.">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock x:Name="PasswordSaveLabel" Text="Senhas neste PC: ON"/></StackPanel>
+                            <Button Style="{StaticResource SidebarButton}" Click="Extensions_Click" ToolTip="Abrir o gerenciador para instalar, ativar ou remover extensões">
+                                <StackPanel Orientation="Horizontal"><TextBlock Text="🧩" FontFamily="Segoe UI Emoji" Foreground="#70CEFF" Width="27" FontSize="14"/><TextBlock Text="Extensões"/></StackPanel>
                             </Button>
-                            <TextBlock Text="O WebView2 pergunta antes de guardar. Não sincroniza com o Google." Foreground="#7D93A9" FontSize="9" TextWrapping="Wrap" LineHeight="13" Margin="35,1,8,7"/>
-                            <Button Style="{StaticResource SidebarButton}" Click="Vault_Click" ToolTip="Cofre separado para senhas importadas ou adicionadas; criptografado com sua senha mestra.">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8D7;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Cofre Neura"/></StackPanel>
-                            </Button>
-                            <Button Style="{StaticResource SidebarButton}" Click="ImportPasswords_Click" ToolTip="Importar um CSV de senhas exportado pelo Chrome.">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Importar Chrome CSV"/></StackPanel>
-                            </Button>
-                            <Button Style="{StaticResource SidebarButton}" Click="ExportVaultBackup_Click" ToolTip="Salvar uma cópia criptografada dos favoritos e das senhas do Cofre em um arquivo .npvault. Depois você pode enviar esse arquivo manualmente pelo site do Google Drive.">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE753;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Exportar backup"/></StackPanel>
-                            </Button>
-                            <Button Style="{StaticResource SidebarButton}" Click="RestoreVaultBackup_Click" ToolTip="Abrir um arquivo .npvault recebido de outro PC e mesclar favoritos e senhas no perfil atual.">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8B7;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Restaurar backup"/></StackPanel>
-                            </Button>
-                            <Button Style="{StaticResource SidebarButton}" Click="SaveSession_Click">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Salvar sessão"/></StackPanel>
-                            </Button>
-
-                            <TextBlock Text="FERRAMENTAS" Foreground="#6E91B3" FontSize="9" FontWeight="Bold" Margin="8,17,0,8"/>
-                            <Button x:Name="GamerButton" Style="{StaticResource SidebarButton}" Click="Gamer_Click">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE7FC;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock x:Name="GamerLabel" Text="Modo gamer: OFF"/></StackPanel>
-                            </Button>
-                            <TextBlock x:Name="GamerDescription" Text="Eleva a prioridade dos processos do WebView2 enquanto você joga." Foreground="#7D93A9" FontSize="9" TextWrapping="Wrap" LineHeight="13" Margin="35,1,8,7"/>
-                            <Button x:Name="AdBlockButton" Style="{StaticResource SidebarButton}" Click="AdBlock_Click" ToolTip="Usa filtros uBlock Lite, EasyList e privacidade. Alguns anúncios integrados ao site podem passar; vídeos de recompensa podem ser afetados.">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock x:Name="AdBlockLabel" Text="Bloqueador: ON"/></StackPanel>
-                            </Button>
-                            <TextBlock x:Name="AdBlockDescription" Text="Filtros uBlock Lite e EasyList." Foreground="#7D93A9" FontSize="9" TextWrapping="Wrap" LineHeight="13" Margin="35,1,8,7"/>
-                            <Button x:Name="SiteAdBlockButton" Style="{StaticResource SidebarButton}" Click="SiteAdBlock_Click" IsEnabled="False" ToolTip="Permitir ou bloquear anúncios apenas no site aberto.">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE83D;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock x:Name="SiteAdBlockLabel" Text="Bloqueio neste site"/></StackPanel>
-                            </Button>
-                            <TextBlock x:Name="SiteAdBlockDescription" Text="Ajuste os anúncios só no site aberto." Foreground="#7D93A9" FontSize="9" TextWrapping="Wrap" LineHeight="13" Margin="35,1,8,7"/>
-                            <Button Style="{StaticResource SidebarButton}" Click="About_Click">
-                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE946;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Sobre o navegador"/></StackPanel>
+                            <Button Style="{StaticResource SidebarButton}" Click="Settings_Click" ToolTip="Cofre, sessão, modo gamer, bloqueador, extensões e atualização">
+                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" Foreground="#70CEFF" Width="27" FontSize="15"/><TextBlock Text="Configurações"/></StackPanel>
                             </Button>
                         </StackPanel>
                     </ScrollViewer>
-                    <Border Grid.Row="1" Background="#0C1B2B" BorderBrush="#1D3A55" BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,12,0,0">
+                    <StackPanel Grid.Row="1" Visibility="Collapsed">
+                        <Button x:Name="SearchEngineButton"><TextBlock x:Name="SearchEngineLabel" Text="Google"/></Button>
+                        <Button x:Name="PasswordSaveButton"><TextBlock x:Name="PasswordSaveLabel" Text="Senhas neste PC: ON"/></Button>
+                        <Button x:Name="GamerButton"><TextBlock x:Name="GamerLabel" Text="Modo gamer: OFF"/></Button>
+                        <TextBlock x:Name="GamerDescription" Text="Modo gamer"/>
+                        <Button x:Name="AdBlockButton"><TextBlock x:Name="AdBlockLabel" Text="Bloqueador: ON"/></Button>
+                        <TextBlock x:Name="AdBlockDescription" Text="Bloqueador"/>
+                        <TextBlock x:Name="SiteAdBlockLabel" Text="Bloqueio neste site"/>
+                        <TextBlock x:Name="SiteAdBlockDescription" Text="Bloqueio por site"/>
+                    </StackPanel>
+                    <Border Grid.Row="1" Background="#0B1A29" BorderBrush="#1B3853" BorderThickness="1" CornerRadius="11" Padding="10" Margin="0,9,0,0">
                         <StackPanel>
-                            <StackPanel Orientation="Horizontal"><Ellipse x:Name="UpdateStatusDot" Width="7" Height="7" Fill="#7F9BB5" Margin="0,0,8,0"/><TextBlock Text="ATUALIZAÇÕES" Foreground="#CAE5FA" FontSize="10" FontWeight="Bold"/></StackPanel>
-                            <TextBlock x:Name="UpdateStatusLabel" Text="Verificação automática ativa" Foreground="#9BAEC1" FontSize="9" Margin="15,7,0,0" TextTrimming="CharacterEllipsis"/>
-                            <Button x:Name="CheckUpdatesButton" Style="{StaticResource ChromeButton}" Content="Verificar agora" FontSize="10" Padding="8,3" Height="30" MinHeight="30" Margin="0,8,0,0" HorizontalAlignment="Stretch" Background="#10263D" Foreground="#D8EEFF" ToolTip="Consultar novas versões no GitHub agora" Click="CheckUpdates_Click"/>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="UpdateStatusDot" Width="7" Height="7" Fill="#7F9BB5" Margin="0,0,7,0"/>
+                                <TextBlock Text="ATUALIZAÇÕES" Foreground="#78A6CB" FontSize="9" FontWeight="Bold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <TextBlock x:Name="UpdateStatusLabel" Text="Verificação automática ativa" Foreground="#B4C7D9" FontSize="10" Margin="14,5,0,0" TextTrimming="CharacterEllipsis" ToolTip="Estado da verificação de atualizações"/>
+                            <Button x:Name="CheckUpdatesButton" Content="Verificar agora" Click="CheckUpdates_Click" Margin="0,8,0,0" Padding="9,6" FontSize="10" Foreground="#DDF2FF" Background="#102842" BorderBrush="#24557A" BorderThickness="1" Cursor="Hand" ToolTip="Consultar atualizações do Neura Play no GitHub"/>
                         </StackPanel>
                     </Border>
                 </Grid>
@@ -227,7 +204,7 @@
                     </StackPanel>
                 </Grid>
                 <Grid Grid.Row="1" Background="#0A1422" Margin="0,1,0,0">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <Button Style="{StaticResource ChromeButton}" Content="&#xE72B;" FontFamily="Segoe MDL2 Assets" ToolTip="Voltar (Alt+←)" Click="Back_Click"/>
                     <Button Grid.Column="1" Style="{StaticResource ChromeButton}" Content="&#xE72A;" FontFamily="Segoe MDL2 Assets" ToolTip="Avançar (Alt+→)" Click="Forward_Click"/>
                     <Button Grid.Column="2" Style="{StaticResource ChromeButton}" Content="&#xE72C;" FontFamily="Segoe MDL2 Assets" ToolTip="Recarregar (F5)" Click="Reload_Click"/>
@@ -237,9 +214,13 @@
                             <TextBlock x:Name="AddressHint" Text="Pesquisar ou digitar endereço" Foreground="#647B91" FontSize="12" VerticalAlignment="Center" Margin="13,0" IsHitTestVisible="False"/>
                         </Grid>
                     </Border>
-                    <Button x:Name="FavoriteButton" Grid.Column="4" Style="{StaticResource ChromeButton}" Content="☆" FontSize="19" Foreground="#9BB0C6" ToolTip="Salvar página nos favoritos (Ctrl+D)" Click="Favorite_Click"/>
-                    <Button x:Name="PasswordFillButton" Grid.Column="5" Style="{StaticResource ChromeButton}" Content="&#xE8D7;" FontFamily="Segoe MDL2 Assets" FontSize="15" ToolTip="Preencher com uma senha do Cofre Neura" Click="PasswordFill_Click"/>
-                    <Button Grid.Column="6" Style="{StaticResource ChromeButton}" Content="&#xE80F;" FontFamily="Segoe MDL2 Assets" FontSize="15" ToolTip="Ir para o painel" Click="Home_Click"/>
+                    <Button x:Name="SiteAdBlockButton" Grid.Column="4" Style="{StaticResource ChromeButton}" Padding="8,6" ToolTip="Ativar ou desativar anúncios neste site" Click="SiteAdBlock_Click">
+                        <Path Width="16" Height="18" Stretch="Fill" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" Fill="Transparent" Data="M 8,0.8 L 14.8,3.2 L 14.4,8.2 C 14,12.1 11.7,15.3 8,17.2 C 4.3,15.3 2,12.1 1.6,8.2 L 1.2,3.2 Z"/>
+                    </Button>
+                    <Button Grid.Column="5" Style="{StaticResource ChromeButton}" Content="🧩" FontFamily="Segoe UI Emoji" FontSize="15" ToolTip="Abrir o gerenciador de extensões" Click="Extensions_Click"/>
+                    <Button x:Name="FavoriteButton" Grid.Column="6" Style="{StaticResource ChromeButton}" Content="☆" FontSize="19" Foreground="#9BB0C6" ToolTip="Salvar página nos favoritos (Ctrl+D)" Click="Favorite_Click"/>
+                    <Button x:Name="PasswordFillButton" Grid.Column="7" Style="{StaticResource ChromeButton}" Content="&#xE8D7;" FontFamily="Segoe MDL2 Assets" FontSize="15" ToolTip="Preencher com uma senha do Cofre Neura" Click="PasswordFill_Click"/>
+                    <Button Grid.Column="8" Style="{StaticResource ChromeButton}" Content="&#xE80F;" FontFamily="Segoe MDL2 Assets" FontSize="15" ToolTip="Ir para o painel" Click="Home_Click"/>
                 </Grid>
                 <Border x:Name="FavoritesBarContainer" Grid.Row="2" Background="#091523" BorderBrush="#1A3047" BorderThickness="0,1,0,1">
                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">

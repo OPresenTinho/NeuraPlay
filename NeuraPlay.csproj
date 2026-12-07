@@ -6,7 +6,7 @@
     <RootNamespace>ultra_browser</RootNamespace>
     <AssemblyName>NeuraPlay</AssemblyName>
     <Product>Neura Play</Product>
-    <Version>1.2.7</Version>
+    <Version>1.2.8</Version>
     <AssemblyVersion>$(Version).0</AssemblyVersion>
     <FileVersion>$(Version).0</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>

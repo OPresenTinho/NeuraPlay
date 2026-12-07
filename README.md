@@ -10,6 +10,7 @@ Navegador para Windows com abas, favoritos, histórico e recursos voltados a jog
 - Vários perfis locais, cada um com cookies, abas, histórico, favoritos e senhas próprios. Guias de perfis diferentes podem ficar na mesma janela, com o nome do perfil marcado em cada guia, ou o perfil pode ser aberto em uma janela separada.
 - Favoritos na barra abaixo do endereço; Ctrl+D salva ou remove a página. Ctrl+H abre o histórico, onde é possível apagar os registros com confirmação.
 - Senhas importadas do Chrome ou salvas no Cofre Neura aparecem como sugestões ao focar campos de login em HTTPS no mesmo domínio; é preciso escolher a conta e o formulário não é enviado automaticamente.
+- Gerenciador de extensões por perfil, com ação para abrir a interface declarada pela extensão em uma janela pop-up própria do Neura. Extensões que dependem de pontos de interface nativos do navegador podem ter limitações no WebView2.
 - Busca configurável entre Google, Bing e DuckDuckGo.
 - Tentativa de recuperação da página quando o processo de renderização do WebView2 falha.
 - Bloqueador integrado uBlock Origin Lite com botão para ativar/desativar e listas uBlock, EasyList, EasyPrivacy e Peter Lowe; a preferência fica salva entre sessões.
