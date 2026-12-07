@@ -241,7 +241,7 @@
                     <Button x:Name="PasswordFillButton" Grid.Column="5" Style="{StaticResource ChromeButton}" Content="&#xE8D7;" FontFamily="Segoe MDL2 Assets" FontSize="15" ToolTip="Preencher com uma senha do Cofre Neura" Click="PasswordFill_Click"/>
                     <Button Grid.Column="6" Style="{StaticResource ChromeButton}" Content="&#xE80F;" FontFamily="Segoe MDL2 Assets" FontSize="15" ToolTip="Ir para o painel" Click="Home_Click"/>
                 </Grid>
-                <Border Grid.Row="2" Background="#091523" BorderBrush="#1A3047" BorderThickness="0,1,0,1">
+                <Border x:Name="FavoritesBarContainer" Grid.Row="2" Background="#091523" BorderBrush="#1A3047" BorderThickness="0,1,0,1">
                     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
                         <StackPanel x:Name="FavoritesBar" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0"/>
                     </ScrollViewer>

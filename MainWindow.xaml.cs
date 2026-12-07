@@ -74,6 +74,8 @@ public partial class MainWindow : Window
     private BrowserProfileRuntime? _profileRuntime;
     private string? _requestedProfileId;
     private bool _restoreSessionOnLoad = true;
+    private string? _startupUrl;
+    private bool _startupIsPrivate;
     private BrowserTab? _pendingTransferredTab;
     private MainWindow? _transferSource;
     private BrowserTab? _dragCandidate;
@@ -101,13 +103,15 @@ public partial class MainWindow : Window
     {
     }
 
-    private MainWindow(string? profileId, bool restoreSession, MainWindow? transferSource, BrowserTab? transferredTab)
+    private MainWindow(string? profileId, bool restoreSession, MainWindow? transferSource, BrowserTab? transferredTab, string? initialUrl = null, bool initialIsPrivate = false)
     {
         InitializeComponent();
         _requestedProfileId = profileId;
         _restoreSessionOnLoad = restoreSession;
         _transferSource = transferSource;
         _pendingTransferredTab = transferredTab;
+        _startupUrl = initialUrl;
+        _startupIsPrivate = initialIsPrivate;
         _sessionTimer.Tick += async (_, _) => await SaveSessionAsync();
     }
 
@@ -252,7 +256,11 @@ public partial class MainWindow : Window
             }
 
             if (_tabs.Count == 0 && _pendingTransferredTab is null)
-                CreateTab(StartPageUrl, "Nova aba", select: false, profile: _activeBrowserProfile, runtime: _profileRuntime);
+            {
+                var startUrl = string.IsNullOrWhiteSpace(_startupUrl) ? StartPageUrl : NormalizeSavedAddress(_startupUrl);
+                var startTitle = startUrl == StartPageUrl ? "Nova aba" : GetAddressTitle(startUrl);
+                CreateTab(startUrl, startTitle, select: false, isPrivate: _startupIsPrivate, profile: _activeBrowserProfile, runtime: _profileRuntime);
+            }
 
             if (_tabs.Count > 0 && Tabs.SelectedIndex < 0)
                 Tabs.SelectedIndex = 0;
@@ -328,6 +336,9 @@ public partial class MainWindow : Window
         UpdateAdBlockButton();
         UpdatePasswordSaveButton();
         RefreshFavoritesBar();
+        FavoritesBarContainer.Visibility = runtime.ShowFavoritesBar ? Visibility.Visible : Visibility.Collapsed;
+        FavoriteButton.ContextMenu = CreateFavoritesToolbarContextMenu();
+        FavoritesBarContainer.ContextMenu = CreateFavoritesBarBackgroundContextMenu(runtime);
     }
 
     private async Task EnsureProfileVaultLoadedAsync(BrowserTab tab)
@@ -348,7 +359,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private static ContextMenu CreateNeuraMenu(FrameworkElement target)
+    private static ContextMenu CreateNeuraMenu(FrameworkElement target, PlacementMode placement = PlacementMode.Bottom)
     {
         var background = new SolidColorBrush(Color.FromRgb(10, 23, 38));
         var foreground = new SolidColorBrush(Color.FromRgb(228, 239, 250));
@@ -356,7 +367,7 @@ public partial class MainWindow : Window
         var menu = new ContextMenu
         {
             PlacementTarget = target,
-            Placement = PlacementMode.Bottom,
+            Placement = placement,
             Background = background,
             Foreground = foreground,
             BorderBrush = new SolidColorBrush(Color.FromRgb(35, 73, 107)),
@@ -529,7 +540,7 @@ public partial class MainWindow : Window
             menu.Items.Add(item);
         }
 
-        menu.Items.Add(new Separator());
+        AddContextSeparator(menu);
         var create = new MenuItem { Header = "Criar perfil…", Foreground = Brushes.White, Padding = new Thickness(12, 8, 32, 8) };
         create.Click += async (_, _) => await CreateBrowserProfileAsync();
         menu.Items.Add(create);
@@ -568,7 +579,7 @@ public partial class MainWindow : Window
             item.Items.Add(openWindow);
             menu.Items.Add(item);
         }
-        menu.Items.Add(new Separator());
+        AddContextSeparator(menu);
         var createTab = new MenuItem { Header = "Criar perfil e abrir em guia…", Foreground = new SolidColorBrush(Color.FromRgb(112, 206, 255)), Padding = new Thickness(10, 7, 18, 7) };
         createTab.Click += async (_, _) => await CreateBrowserProfileAsync(openInNewTab: true);
         var createWindow = new MenuItem { Header = "Criar perfil e abrir em janela…", Foreground = new SolidColorBrush(Color.FromRgb(112, 206, 255)), Padding = new Thickness(10, 7, 18, 7) };
@@ -596,6 +607,29 @@ public partial class MainWindow : Window
             WindowStartupLocation = WindowStartupLocation.CenterScreen
         };
         window.Show();
+    }
+
+    private void OpenAddressInNewWindow(BrowserTab sourceTab, string address, bool privateWindow = false)
+    {
+        var window = new MainWindow(sourceTab.Profile.Id, restoreSession: false, transferSource: null, transferredTab: null, initialUrl: address, initialIsPrivate: privateWindow)
+        {
+            WindowStartupLocation = WindowStartupLocation.CenterScreen
+        };
+        window.Show();
+    }
+
+    private void OpenAddressInNewTab(BrowserTab sourceTab, string address, bool privateTab = false)
+    {
+        var tab = CreateTab(address, GetAddressTitle(address), select: true, isPrivate: sourceTab.IsPrivate || privateTab, profile: sourceTab.Profile, runtime: sourceTab.ProfileRuntime);
+        if (_ready)
+            _ = EnsureTabLoadedAsync(tab);
+    }
+
+    private static string GetAddressTitle(string address)
+    {
+        if (Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            return uri.Host;
+        return "Nova guia";
     }
 
     private async Task CreateBrowserProfileAsync(bool openInNewWindow = false, bool openInNewTab = false)
@@ -1093,6 +1127,7 @@ public partial class MainWindow : Window
             view.CoreWebView2.PermissionRequested += (_, args) => tab.OwnerWindow.OnPermissionRequested(tab, args);
             view.CoreWebView2.LaunchingExternalUriScheme += (_, args) => tab.OwnerWindow.OnLaunchingExternalUriScheme(tab, args);
             view.CoreWebView2.NewWindowRequested += (_, args) => tab.OwnerWindow.OnNewWindowRequested(tab, args);
+            view.CoreWebView2.ContextMenuRequested += (_, args) => tab.OwnerWindow.OnWebViewContextMenuRequested(tab, args);
             view.CoreWebView2.WindowCloseRequested += (_, _) => tab.OwnerWindow.OnWindowCloseRequested(tab);
             view.CoreWebView2.ProcessFailed += (_, args) => tab.OwnerWindow.OnProcessFailed(tab, args);
 
@@ -1514,55 +1549,101 @@ public partial class MainWindow : Window
 
     private void OnNavigationCompleted(BrowserTab tab, CoreWebView2NavigationCompletedEventArgs args)
     {
-        if (!args.IsSuccess)
-            StatusText.Text = $"Navegação interrompida: {args.WebErrorStatus}";
-        else
+        if (tab.IsClosed)
+            return;
+        try
         {
-            tab.RecoveryAttempts = 0;
-            AddHistoryEntry(tab);
-            _ = InstallPasswordSuggestionListenerAsync(tab);
-            if (_gamerMode)
-                ApplyGamerPriority();
-            if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
-                StatusText.Text = "Pronto";
-        }
+            if (!args.IsSuccess)
+                StatusText.Text = $"Navegação interrompida: {args.WebErrorStatus}";
+            else
+            {
+                tab.RecoveryAttempts = 0;
+                AddHistoryEntry(tab);
+                _ = InstallPasswordSuggestionListenerAsync(tab);
+                if (_gamerMode)
+                    ApplyGamerPriority();
+                if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+                    StatusText.Text = "Pronto";
+            }
 
-        if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
-            LoadProgress.IsIndeterminate = false;
-        if (tab.WebView is not null)
-            UpdateTabTitle(tab, tab.WebView.CoreWebView2.DocumentTitle);
-        RequestSave();
+            if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+                LoadProgress.IsIndeterminate = false;
+            if (tab.WebView is not null)
+                UpdateTabTitle(tab, tab.WebView.CoreWebView2.DocumentTitle);
+            RequestSave();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Debug.WriteLine($"Erro ao concluir a navegação: {ex}");
+            if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+            {
+                LoadProgress.IsIndeterminate = false;
+                StatusText.Text = "A página carregou com um recurso incompleto";
+            }
+        }
     }
 
     private void OnSourceChanged(BrowserTab tab, string source)
     {
-        if (Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "file")
-            tab.Url = uri.AbsoluteUri;
-        else if (source.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase) && tab.LastInternalUrl is not null)
-            tab.Url = tab.LastInternalUrl;
-        UpdateAddressBar(tab);
-        UpdateFavoriteButton(tab);
-        UpdatePasswordFillButton();
-        UpdateSiteAdBlockButton();
-        RequestSave();
+        if (tab.IsClosed)
+            return;
+        try
+        {
+            if (Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "file")
+                tab.Url = uri.AbsoluteUri;
+            else if (source.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase) && tab.LastInternalUrl is not null)
+                tab.Url = tab.LastInternalUrl;
+            UpdateAddressBar(tab);
+            UpdateFavoriteButton(tab);
+            UpdatePasswordFillButton();
+            UpdateSiteAdBlockButton();
+            RequestSave();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Debug.WriteLine($"Erro ao atualizar o endereço da aba: {ex}");
+        }
     }
 
     private async void OnNewWindowRequested(BrowserTab sourceTab, CoreWebView2NewWindowRequestedEventArgs args)
     {
-        // An unhandled WebView2 request can open an unmanaged native popup window.
-        // Claim the request immediately so a slow or failed tab setup never falls back to that window.
-        args.Handled = true;
         if (!args.IsUserInitiated)
         {
+            args.Handled = true;
             if (ReferenceEquals(Tabs.SelectedItem, sourceTab.Item))
-                StatusText.Text = "Uma janela automática do site foi bloqueada";
+                StatusText.Text = Uri.TryCreate(args.Uri, UriKind.Absolute, out var blockedUri) && blockedUri.Scheme is "http" or "https"
+                    ? $"Uma janela automática foi bloqueada: {blockedUri.Host}"
+                    : "Uma janela automática do site foi bloqueada";
             return;
         }
 
-        var deferral = args.GetDeferral();
+        if (IsWebAddress(args.Uri) && !NeedsOpenerPreservingPopup(args.Uri, args.Name))
+        {
+            // Ordinary target=_blank links do not need window.opener. Navigating a host-created
+            // tab avoids handing a second controller back into WebView2 for common links.
+            args.Handled = true;
+            try
+            {
+                OpenAddressInNewTab(sourceTab, args.Uri);
+                StatusText.Text = "Link aberto em uma nova guia";
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"Não foi possível abrir o link em uma nova guia: {ex}");
+                StatusText.Text = "Não foi possível abrir o link em uma nova guia";
+            }
+            return;
+        }
+
+        // Take the deferral before handling the event so WebView2 keeps the popup request
+        // alive while its profile-specific tab is initialized.
+        CoreWebView2Deferral? deferral = null;
         BrowserTab? popupTab = null;
+        var newWindowAssigned = false;
         try
         {
+            deferral = args.GetDeferral();
+            args.Handled = true;
             popupTab = CreateTab("about:blank", sourceTab.IsPrivate ? "Anônima" : "Nova guia", select: false, isPrivate: sourceTab.IsPrivate, profile: sourceTab.Profile, runtime: sourceTab.ProfileRuntime);
             popupTab.OpenerTab = sourceTab;
             popupTab.IsPopupTargetPending = true;
@@ -1574,22 +1655,127 @@ public partial class MainWindow : Window
 
             // Assigning the unopened WebView preserves window.opener and postMessage for OAuth popups.
             args.NewWindow = popupTab.WebView.CoreWebView2;
+            newWindowAssigned = true;
             await ConfigureAdBlockingAsync(popupTab, popupTab.WebView.CoreWebView2, GetWebViewDataPath(popupTab));
             popupTab.IsPopupTargetPending = false;
             RequestSave();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            args.Handled = true;
             Debug.WriteLine($"Não foi possível abrir o pop-up do site: {ex}");
-            if (popupTab is not null)
-                CloseTab(popupTab);
-            if (!sourceTab.IsClosed)
-                Tabs.SelectedItem = sourceTab.Item;
-            StatusText.Text = "Não foi possível abrir a janela de login do site";
+            if (popupTab is not null && newWindowAssigned)
+            {
+                // Keep an already assigned WebView alive: WebView2 may still complete its
+                // navigation even if a later optional setup step failed.
+                popupTab.IsPopupTargetPending = false;
+                Tabs.SelectedItem = popupTab.Item;
+                ShowTab(popupTab);
+                RequestSave();
+                StatusText.Text = "A nova guia foi aberta; um recurso opcional não ficou disponível";
+            }
+            else if (popupTab is not null && IsWebAddress(args.Uri))
+            {
+                // If the popup WebView could not be handed to WebView2, use its target as
+                // a regular tab instead of silently discarding a link such as a Discord invite.
+                popupTab.IsPopupTargetPending = false;
+                popupTab.OpenerTab = null;
+                popupTab.Url = args.Uri;
+                popupTab.Title = GetAddressTitle(args.Uri);
+                popupTab.TitleBlock.Text = popupTab.Title;
+                popupTab.Item.ToolTip = popupTab.Title;
+                Tabs.SelectedItem = popupTab.Item;
+                ShowTab(popupTab);
+                if (popupTab.WebView is not null)
+                    popupTab.WebView.CoreWebView2.Navigate(args.Uri);
+                else
+                    _ = EnsureTabLoadedAsync(popupTab);
+                RequestSave();
+                StatusText.Text = "O link abriu em uma guia de compatibilidade";
+            }
+            else
+            {
+                if (popupTab is not null)
+                    CloseTab(popupTab);
+                if (!sourceTab.IsClosed)
+                    Tabs.SelectedItem = sourceTab.Item;
+                StatusText.Text = "Não foi possível abrir a nova guia";
+            }
         }
         finally
         {
-            deferral.Complete();
+            try { deferral?.Complete(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"O pedido de pop-up já havia sido encerrado: {ex.Message}");
+            }
+        }
+    }
+
+    private static bool NeedsOpenerPreservingPopup(string address, string? windowName)
+    {
+        if (!string.IsNullOrWhiteSpace(windowName) && !string.Equals(windowName.Trim(), "_blank", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return true;
+
+        var host = uri.IdnHost;
+        var path = uri.AbsolutePath;
+        return host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase) ||
+               host.Equals("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase) ||
+               host.Equals("login.live.com", StringComparison.OrdinalIgnoreCase) ||
+               host.Equals("appleid.apple.com", StringComparison.OrdinalIgnoreCase) ||
+               host.Equals("github.com", StringComparison.OrdinalIgnoreCase) && path.Contains("/login/oauth", StringComparison.OrdinalIgnoreCase) ||
+               path.Contains("/oauth", StringComparison.OrdinalIgnoreCase) ||
+               path.Contains("/authorize", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void OnWebViewContextMenuRequested(BrowserTab tab, CoreWebView2ContextMenuRequestedEventArgs args)
+    {
+        if (tab.IsClosed || tab.WebView is null || args.ContextMenuTarget.IsEditable)
+            return; // Preserve WebView2's native cut/copy/paste menu for editable fields.
+
+        args.Handled = true;
+        var target = args.ContextMenuTarget;
+        var link = target.HasLinkUri && IsWebAddress(target.LinkUri) ? target.LinkUri! : null;
+        var menu = CreateNeuraMenu(tab.WebView, PlacementMode.MousePoint);
+
+        if (link is not null)
+        {
+            AddContextAction(menu, "Abrir hiperligação num novo separador", () => tab.OwnerWindow.OpenAddressInNewTab(tab, link));
+            AddContextAction(menu, "Abrir hiperligação numa nova janela", () => tab.OwnerWindow.OpenAddressInNewWindow(tab, link, privateWindow: tab.IsPrivate));
+            AddContextAction(menu, "Abrir hiperligação numa janela privada", () => tab.OwnerWindow.OpenAddressInNewWindow(tab, link, privateWindow: true));
+            AddContextAction(menu, "Copiar endereço da hiperligação", () => tab.OwnerWindow.CopyContextText(link));
+            AddContextAction(menu, "Adicionar hiperligação aos favoritos", () => tab.OwnerWindow.SaveFavorite(tab, link, GetAddressTitle(link)), enabled: !tab.IsPrivate);
+            AddContextSeparator(menu);
+        }
+
+        AddContextAction(menu, "Voltar", () => tab.WebView?.CoreWebView2.GoBack(), enabled: tab.WebView.CoreWebView2.CanGoBack);
+        AddContextAction(menu, "Avançar", () => tab.WebView?.CoreWebView2.GoForward(), enabled: tab.WebView.CoreWebView2.CanGoForward);
+        AddContextAction(menu, "Recarregar", () => tab.WebView?.CoreWebView2.Reload());
+        if (target.HasSelection && !string.IsNullOrWhiteSpace(target.SelectionText))
+        {
+            AddContextSeparator(menu);
+            AddContextAction(menu, "Copiar seleção", () => tab.OwnerWindow.CopyContextText(target.SelectionText!));
+        }
+        AddContextAction(menu, "Selecionar tudo", () => _ = tab.WebView.CoreWebView2.ExecuteScriptAsync("document.execCommand('selectAll')"));
+        if (!tab.IsPrivate && IsWebAddress(tab.Url))
+            AddContextAction(menu, "Adicionar página aos favoritos", () => tab.OwnerWindow.SaveFavorite(tab, tab.Url, tab.Title));
+        AddContextSeparator(menu);
+        AddContextAction(menu, "Inspecionar elemento    Ctrl+Shift+C", () => tab.WebView?.CoreWebView2.OpenDevToolsWindow());
+        menu.IsOpen = true;
+    }
+
+    private void CopyContextText(string text)
+    {
+        try
+        {
+            Clipboard.SetText(text);
+            StatusText.Text = "Copiado para a área de transferência";
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or InvalidOperationException)
+        {
+            StatusText.Text = "Não foi possível copiar agora";
         }
     }
 
@@ -1599,13 +1785,23 @@ public partial class MainWindow : Window
         if (opener is null)
             return;
 
-        tab.OwnerWindow.CloseTab(tab);
-        if (!opener.IsClosed)
-            opener.OwnerWindow.Tabs.SelectedItem = opener.Item;
+        var owner = tab.OwnerWindow;
+        try
+        {
+            owner.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                if (!tab.IsClosed)
+                    owner.CloseTab(tab);
+                if (!opener.IsClosed)
+                    opener.OwnerWindow.Tabs.SelectedItem = opener.Item;
+            }));
+        }
+        catch (InvalidOperationException) { }
     }
 
     private void OnProcessFailed(BrowserTab tab, CoreWebView2ProcessFailedEventArgs args)
     {
+        App.WriteCrashLog("WebView2", new InvalidOperationException($"ProcessFailedKind={args.ProcessFailedKind}"));
         if (_recovering)
             return;
 
@@ -1619,21 +1815,31 @@ public partial class MainWindow : Window
         if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
         {
             tab.RecoveryAttempts++;
+            if (tab.RecoveryAttempts > 3)
+            {
+                ShowTabPlaceholder(tab, "Esta página falhou repetidamente. Recarregue para tentar de novo.", showRetry: true);
+                return;
+            }
             StatusText.Text = $"Aba interrompida; tentando recuperar ({tab.RecoveryAttempts})…";
             try
             {
-                tab.WebView?.CoreWebView2.Reload();
-                return;
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                {
+                    if (tab.IsClosed || tab.WebView is null)
+                        return;
+                    try { tab.WebView.CoreWebView2.Reload(); }
+                    catch { _ = RecreateTabAfterFailureAsync(tab); }
+                }));
             }
-            catch
-            {
-                _ = RecreateTabAfterFailureAsync(tab);
-                return;
-            }
+            catch (InvalidOperationException) { }
+            return;
         }
 
         if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
-            _ = RecreateAllTabsAfterBrowserFailureAsync();
+        {
+            try { Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => _ = RecreateAllTabsAfterBrowserFailureAsync())); }
+            catch (InvalidOperationException) { }
+        }
     }
 
     private async Task RecreateTabAfterFailureAsync(BrowserTab tab)
@@ -1869,14 +2075,14 @@ public partial class MainWindow : Window
         }
         else
         {
+            tab.ProfileRuntime.DeletedFavorites = tab.ProfileRuntime.DeletedFavorites.Where(item => !string.Equals(item.Key, FavoriteKey(tab.Url), StringComparison.OrdinalIgnoreCase)).ToList();
             favorites.Add(new FavoriteEntry { Url = tab.Url, Title = string.IsNullOrWhiteSpace(tab.Title) ? tab.Url : tab.Title, AddedAt = DateTime.UtcNow });
             StatusText.Text = "Página salva nos favoritos";
         }
 
         RefreshFavoritesBar();
         UpdateFavoriteButton(tab);
-        if (tab.IsFavoritesPage && tab.WebView is not null)
-            tab.WebView.CoreWebView2.NavigateToString(CreateFavoritesPageHtml(tab.ProfileRuntime));
+        RefreshFavoritesPages(tab.ProfileRuntime);
         _vaultChangeVersion++;
         RequestSave();
         QueueVaultSave();
@@ -1916,8 +2122,226 @@ public partial class MainWindow : Window
             content.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(favorite.Title) ? favorite.Url : favorite.Title, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 145, FontSize = 10, Foreground = new SolidColorBrush(Color.FromRgb(192, 208, 224)) });
             var button = new Button { Content = content, Style = (Style)FindResource("ChromeButton"), Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(2, 2, 2, 2), ToolTip = favorite.Url, Tag = favorite.Url };
             button.Click += (_, _) => NavigateAddress(favorite.Url);
+            button.ContextMenu = CreateFavoriteContextMenu(button, favorite);
             FavoritesBar.Children.Add(button);
         }
+    }
+
+    private ContextMenu CreateFavoritesToolbarContextMenu()
+    {
+        var menu = CreateNeuraMenu(FavoriteButton);
+        AddContextAction(menu, "Abrir favoritos", () =>
+        {
+            if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab tab)
+                OpenFavoritesManager(tab);
+        });
+        AddContextAction(menu, "Mostrar/ocultar barra de favoritos", () => ToggleFavoritesBar(_profileRuntime));
+        return menu;
+    }
+
+    private ContextMenu CreateFavoritesBarBackgroundContextMenu(BrowserProfileRuntime runtime)
+    {
+        var menu = CreateNeuraMenu(FavoritesBarContainer);
+        AddContextAction(menu, "Abrir favoritos", () =>
+        {
+            if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab tab)
+                OpenFavoritesManager(tab);
+        });
+        if (Tabs.SelectedItem is TabItem current && current.Tag is BrowserTab activeTab && !activeTab.IsPrivate && IsWebAddress(activeTab.Url))
+            AddContextAction(menu, "Adicionar página aos favoritos", () => SaveFavorite(activeTab, activeTab.Url, activeTab.Title));
+        AddContextAction(menu, runtime.ShowFavoritesBar ? "Ocultar barra de favoritos" : "Mostrar barra de favoritos", () => ToggleFavoritesBar(runtime));
+        return menu;
+    }
+
+    private ContextMenu CreateFavoriteContextMenu(Button target, FavoriteEntry favorite)
+    {
+        var menu = CreateNeuraMenu(target);
+        if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab sourceTab)
+        {
+            AddContextAction(menu, "Abrir", () => NavigateAddress(favorite.Url));
+            AddContextAction(menu, "Abrir num novo separador", () => OpenAddressInNewTab(sourceTab, favorite.Url));
+            AddContextAction(menu, "Abrir numa nova janela", () => OpenAddressInNewWindow(sourceTab, favorite.Url, privateWindow: sourceTab.IsPrivate));
+            AddContextAction(menu, "Abrir numa janela privada", () => OpenAddressInNewWindow(sourceTab, favorite.Url, privateWindow: true));
+            AddContextSeparator(menu);
+            AddContextAction(menu, "Editar…", () => EditFavorite(sourceTab.ProfileRuntime, favorite));
+            AddContextAction(menu, "Mover para o Lixo", () => RemoveFavorite(sourceTab.ProfileRuntime, favorite), foreground: new SolidColorBrush(Color.FromRgb(255, 153, 162)));
+            AddContextSeparator(menu);
+            AddContextAction(menu, "Favoritos…", () => OpenFavoritesManager(sourceTab));
+            AddContextAction(menu, sourceTab.ProfileRuntime.ShowFavoritesBar ? "Ocultar barra de favoritos" : "Mostrar barra de favoritos", () => ToggleFavoritesBar(sourceTab.ProfileRuntime));
+        }
+        return menu;
+    }
+
+    private static void AddContextAction(ContextMenu menu, string header, Action action, bool enabled = true, Brush? foreground = null)
+    {
+        var item = new MenuItem
+        {
+            Header = header,
+            IsEnabled = enabled,
+            Foreground = foreground ?? Brushes.White
+        };
+        item.Click += (_, _) => action();
+        menu.Items.Add(item);
+    }
+
+    private static void AddContextSeparator(ContextMenu menu) =>
+        menu.Items.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromRgb(35, 62, 86)), Margin = new Thickness(7, 4, 7, 4) });
+
+    private void ToggleFavoritesBar(BrowserProfileRuntime? runtime)
+    {
+        if (runtime is null)
+            return;
+        runtime.ShowFavoritesBar = !runtime.ShowFavoritesBar;
+        if (ReferenceEquals(runtime, _profileRuntime))
+        {
+            FavoritesBarContainer.Visibility = runtime.ShowFavoritesBar ? Visibility.Visible : Visibility.Collapsed;
+            FavoritesBarContainer.ContextMenu = CreateFavoritesBarBackgroundContextMenu(runtime);
+        }
+        RequestSave();
+        StatusText.Text = runtime.ShowFavoritesBar ? "Barra de favoritos exibida" : "Barra de favoritos ocultada";
+    }
+
+    private void OpenFavoritesManager(BrowserTab sourceTab) =>
+        CreateTab(FavoritesPageUrl, "Favoritos", select: true, isPrivate: sourceTab.IsPrivate, profile: sourceTab.Profile, runtime: sourceTab.ProfileRuntime);
+
+    private void RemoveFavorite(BrowserProfileRuntime runtime, FavoriteEntry favorite)
+    {
+        if (runtime is null || !runtime.Favorites.Remove(favorite))
+            return;
+        runtime.DeletedFavorites = MergeTombstones(runtime.DeletedFavorites, [new VaultTombstone { Key = FavoriteKey(favorite.Url), RemovedAt = DateTime.UtcNow }]);
+        if (ReferenceEquals(runtime, _profileRuntime))
+        {
+            RefreshFavoritesBar();
+            if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab activeTab)
+                UpdateFavoriteButton(activeTab);
+        }
+        RefreshFavoritesPages(runtime);
+        _vaultChangeVersion++;
+        RequestSave();
+        QueueVaultSave();
+        StatusText.Text = "Favorito movido para o Lixo";
+    }
+
+    private void SaveFavorite(BrowserTab tab, string address, string title)
+    {
+        if (tab.IsPrivate)
+        {
+            StatusText.Text = "Favoritos não podem ser alterados em uma guia anônima";
+            return;
+        }
+        if (!IsWebAddress(address))
+            return;
+
+        var runtime = tab.ProfileRuntime;
+        if (runtime.Favorites.Any(item => string.Equals(item.Url, address, StringComparison.OrdinalIgnoreCase)))
+        {
+            StatusText.Text = "Esta página já está nos favoritos";
+            return;
+        }
+        var normalizedTitle = string.IsNullOrWhiteSpace(title) ? address : title.Trim();
+        runtime.DeletedFavorites = runtime.DeletedFavorites.Where(item => !string.Equals(item.Key, FavoriteKey(address), StringComparison.OrdinalIgnoreCase)).ToList();
+        runtime.Favorites.Add(new FavoriteEntry { Url = address, Title = normalizedTitle, AddedAt = DateTime.UtcNow });
+        if (ReferenceEquals(runtime, _profileRuntime))
+        {
+            RefreshFavoritesBar();
+            UpdateFavoriteButton(tab);
+        }
+        RefreshFavoritesPages(runtime);
+        _vaultChangeVersion++;
+        RequestSave();
+        QueueVaultSave();
+        StatusText.Text = "Página adicionada aos favoritos";
+    }
+
+    private void EditFavorite(BrowserProfileRuntime runtime, FavoriteEntry favorite)
+    {
+        var dialog = new Window
+        {
+            Title = "Editar favorito",
+            Owner = this,
+            Width = 500,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStyle = WindowStyle.None,
+            ShowInTaskbar = false,
+            Background = new SolidColorBrush(Color.FromRgb(8, 19, 33)),
+            Foreground = new SolidColorBrush(Color.FromRgb(237, 244, 252)),
+            FontFamily = new FontFamily("Segoe UI")
+        };
+        var layout = new StackPanel { Margin = new Thickness(20) };
+        layout.Children.Add(new TextBlock { Text = "Nome", Foreground = new SolidColorBrush(Color.FromRgb(130, 161, 190)), Margin = new Thickness(0, 0, 0, 5) });
+        var titleBox = new TextBox { Text = favorite.Title, Height = 34, Padding = new Thickness(8), Margin = new Thickness(0, 0, 0, 12), Background = new SolidColorBrush(Color.FromRgb(6, 15, 26)), Foreground = Brushes.White, CaretBrush = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(38, 78, 116)) };
+        layout.Children.Add(titleBox);
+        layout.Children.Add(new TextBlock { Text = "Endereço", Foreground = new SolidColorBrush(Color.FromRgb(130, 161, 190)), Margin = new Thickness(0, 0, 0, 5) });
+        var addressBox = new TextBox { Text = favorite.Url, Height = 34, Padding = new Thickness(8), Margin = new Thickness(0, 0, 0, 16), Background = new SolidColorBrush(Color.FromRgb(6, 15, 26)), Foreground = Brushes.White, CaretBrush = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(38, 78, 116)) };
+        layout.Children.Add(addressBox);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var cancel = new Button { Content = "Cancelar", Padding = new Thickness(15, 7, 15, 7), Margin = new Thickness(0, 0, 8, 0), Background = new SolidColorBrush(Color.FromRgb(12, 31, 50)), Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(38, 78, 116)) };
+        var save = new Button { Content = "Salvar", Padding = new Thickness(18, 7, 18, 7), Background = new SolidColorBrush(Color.FromRgb(28, 117, 190)), Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(70, 173, 242)) };
+        cancel.Click += (_, _) => dialog.DialogResult = false;
+        save.Click += (_, _) =>
+        {
+            var addressText = addressBox.Text.Trim();
+            if (!Uri.TryCreate(addressText, UriKind.Absolute, out var address) || !IsWebAddress(address.AbsoluteUri))
+            {
+                MessageBox.Show(dialog, "Digite um endereço completo começando com http:// ou https://.", "Endereço inválido", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            var normalizedAddress = address.AbsoluteUri;
+            if (runtime.Favorites.Any(item => !ReferenceEquals(item, favorite) && string.Equals(item.Url, normalizedAddress, StringComparison.OrdinalIgnoreCase)))
+            {
+                MessageBox.Show(dialog, "Esse endereço já existe nos favoritos deste perfil.", "Favorito duplicado", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            addressBox.Text = normalizedAddress;
+            dialog.DialogResult = true;
+        };
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(save);
+        layout.Children.Add(buttons);
+        var titleBar = new Grid { Height = 40, Background = new SolidColorBrush(Color.FromRgb(6, 15, 26)), Margin = new Thickness(1, 1, 1, 0) };
+        titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleBar.Children.Add(new TextBlock { Text = "EDITAR FAVORITO", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(132, 173, 208)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) });
+        var close = new Button { Content = "×", Width = 42, Background = Brushes.Transparent, Foreground = new SolidColorBrush(Color.FromRgb(173, 194, 214)), BorderThickness = new Thickness(0), FontSize = 17, Cursor = Cursors.Hand };
+        close.Click += (_, _) => dialog.DialogResult = false;
+        Grid.SetColumn(close, 1);
+        titleBar.Children.Add(close);
+        titleBar.MouseLeftButtonDown += (_, e) => { if (e.ButtonState == MouseButtonState.Pressed) dialog.DragMove(); };
+        var content = new DockPanel();
+        DockPanel.SetDock(titleBar, Dock.Top);
+        content.Children.Add(titleBar);
+        content.Children.Add(layout);
+        dialog.Content = new Border { BorderBrush = new SolidColorBrush(Color.FromRgb(35, 73, 107)), BorderThickness = new Thickness(1), Background = dialog.Background, Child = content };
+        if (dialog.ShowDialog() != true)
+            return;
+
+        var previousAddress = favorite.Url;
+        favorite.Title = string.IsNullOrWhiteSpace(titleBox.Text) ? favorite.Url : titleBox.Text.Trim();
+        favorite.Url = addressBox.Text.Trim();
+        if (!string.Equals(previousAddress, favorite.Url, StringComparison.OrdinalIgnoreCase))
+        {
+            runtime.DeletedFavorites = MergeTombstones(runtime.DeletedFavorites, [new VaultTombstone { Key = FavoriteKey(previousAddress), RemovedAt = DateTime.UtcNow }]);
+            runtime.DeletedFavorites = runtime.DeletedFavorites.Where(item => !string.Equals(item.Key, FavoriteKey(favorite.Url), StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        if (ReferenceEquals(runtime, _profileRuntime))
+        {
+            RefreshFavoritesBar();
+            if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab activeTab)
+                UpdateFavoriteButton(activeTab);
+        }
+        RefreshFavoritesPages(runtime);
+        _vaultChangeVersion++;
+        RequestSave();
+        QueueVaultSave();
+        StatusText.Text = "Favorito atualizado";
+    }
+
+    private void RefreshFavoritesPages(BrowserProfileRuntime runtime)
+    {
+        foreach (var tab in _tabs.Where(item => ReferenceEquals(item.ProfileRuntime, runtime) && item.IsFavoritesPage && item.WebView is not null))
+            tab.WebView!.CoreWebView2.NavigateToString(CreateFavoritesPageHtml(runtime));
     }
 
     private static bool IsWebAddress(string? address) => Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
@@ -3301,16 +3725,35 @@ public partial class MainWindow : Window
     {
         if (Tabs.SelectedItem is not TabItem selected || selected.Tag is not BrowserTab tab)
             return;
-        var target = ResolveAddress(text);
-        tab.PendingAddressBarFileNavigation = Uri.TryCreate(target, UriKind.Absolute, out var targetUri) && targetUri.Scheme == Uri.UriSchemeFile
-            ? targetUri.AbsoluteUri
-            : null;
-        tab.Url = target;
-        if (tab.WebView is null)
-            _ = EnsureTabLoadedAsync(tab);
-        else
-            tab.WebView.CoreWebView2.Navigate(target);
-        RequestSave();
+        try
+        {
+            var target = ResolveAddress(text);
+            tab.PendingAddressBarFileNavigation = Uri.TryCreate(target, UriKind.Absolute, out var targetUri) && targetUri.Scheme == Uri.UriSchemeFile
+                ? targetUri.AbsoluteUri
+                : null;
+            tab.Url = target;
+            if (tab.WebView is null)
+                _ = EnsureTabLoadedAsync(tab);
+            else
+                tab.WebView.CoreWebView2.Navigate(target);
+            RequestSave();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Debug.WriteLine($"Falha ao navegar pela barra de endereço: {ex}");
+            StatusText.Text = "O motor estava reiniciando; tentando abrir a página novamente…";
+            try
+            {
+                DisposeTabWebView(tab);
+                _ = EnsureTabLoadedAsync(tab);
+            }
+            catch (Exception recoveryError) when (recoveryError is not OutOfMemoryException)
+            {
+                Debug.WriteLine($"Falha ao recuperar a navegação: {recoveryError}");
+                ShowTabPlaceholder(tab, "Não foi possível abrir esta página. Tente recarregar a aba.", showRetry: true);
+                StatusText.Text = "Não foi possível abrir a página";
+            }
+        }
     }
 
     private string ResolveAddress(string text)
@@ -3577,6 +4020,7 @@ public partial class MainWindow : Window
                     AdBlockEnabled = runtime.AdBlockEnabled,
                     AdBlockAllowedSites = runtime.AdBlockAllowedSites.Order(StringComparer.OrdinalIgnoreCase).ToList(),
                     PasswordAutosaveEnabled = runtime.PasswordAutosaveEnabled,
+                    ShowFavoritesBar = runtime.ShowFavoritesBar,
                     SearchEngine = runtime.SearchEngine,
                     Favorites = runtime.Favorites.ToList(),
                     DeletedFavorites = runtime.DeletedFavorites.ToList(),

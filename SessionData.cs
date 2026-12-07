@@ -15,6 +15,7 @@ internal sealed class SessionData
     public bool AdBlockEnabled { get; set; } = true;
     public List<string> AdBlockAllowedSites { get; set; } = [];
     public bool PasswordAutosaveEnabled { get; set; } = true;
+    public bool ShowFavoritesBar { get; set; } = true;
     public string SearchEngine { get; set; } = "Google";
     public List<SavedTab> Tabs { get; set; } = [];
     public List<FavoriteEntry> Favorites { get; set; } = [];

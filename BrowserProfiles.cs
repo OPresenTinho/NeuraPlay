@@ -27,6 +27,7 @@ internal sealed class BrowserProfileRuntime
             if (AdBlockRules.NormalizeHostname(host) is { } normalizedHost)
                 AdBlockAllowedSites.Add(normalizedHost);
         PasswordAutosaveEnabled = session.PasswordAutosaveEnabled;
+        ShowFavoritesBar = session.ShowFavoritesBar;
         GamerMode = session.GamerMode;
         SearchEngine = session.SearchEngine is "Bing" or "DuckDuckGo" ? session.SearchEngine : "Google";
     }
@@ -40,6 +41,7 @@ internal sealed class BrowserProfileRuntime
     public HashSet<string> AdBlockAllowedSites { get; set; }
     public bool AdBlockEnabled { get; set; }
     public bool PasswordAutosaveEnabled { get; set; }
+    public bool ShowFavoritesBar { get; set; }
     public bool GamerMode { get; set; }
     public string SearchEngine { get; set; }
     public string? MasterPassword { get; set; }
