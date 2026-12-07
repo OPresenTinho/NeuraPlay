@@ -100,6 +100,7 @@ internal sealed class BrowserTab
     public required string Url { get; set; }
     public string Title { get; set; } = "Nova aba";
     public WebView2? WebView { get; set; }
+    public BrowserTab? OpenerTab { get; set; }
     public bool IsLoading { get; set; }
     public int RecoveryAttempts { get; set; }
     public string? LastInternalUrl { get; set; }

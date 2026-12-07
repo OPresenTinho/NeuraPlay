@@ -447,7 +447,7 @@ public partial class MainWindow : Window
         RequestSave();
     }
 
-    private void CreateTab(string url, string title, bool select, bool isPrivate = false)
+    private BrowserTab CreateTab(string url, string title, bool select, bool isPrivate = false)
     {
         var titleBlock = new TextBlock
         {
@@ -492,6 +492,7 @@ public partial class MainWindow : Window
         Tabs.Items.Add(tab.Item);
         if (select || Tabs.SelectedIndex < 0)
             Tabs.SelectedItem = tab.Item;
+        return tab;
     }
 
     private void CloseTab(BrowserTab tab)
@@ -543,7 +544,7 @@ public partial class MainWindow : Window
         UpdateSiteAdBlockButton();
     }
 
-    private async Task EnsureTabLoadedAsync(BrowserTab tab)
+    private async Task EnsureTabLoadedAsync(BrowserTab tab, bool deferInitialNavigation = false)
     {
         if (tab.WebView is not null || tab.IsLoading || (!tab.IsPrivate && _environment is null))
             return;
@@ -580,7 +581,14 @@ public partial class MainWindow : Window
             view.CoreWebView2.NavigationCompleted += (_, args) => OnNavigationCompleted(tab, args);
             view.CoreWebView2.WebMessageReceived += (_, args) => OnWebMessageReceived(tab, args);
             view.CoreWebView2.NewWindowRequested += (_, args) => OnNewWindowRequested(tab, args);
+            view.CoreWebView2.WindowCloseRequested += (_, _) => OnWindowCloseRequested(tab);
             view.CoreWebView2.ProcessFailed += (_, args) => OnProcessFailed(tab, args);
+
+            if (deferInitialNavigation)
+            {
+                tab.RecoveryAttempts = 0;
+                return;
+            }
 
             if (tab.IsStartPage)
             {
@@ -942,11 +950,45 @@ public partial class MainWindow : Window
         RequestSave();
     }
 
-    private void OnNewWindowRequested(BrowserTab sourceTab, CoreWebView2NewWindowRequestedEventArgs args)
+    private async void OnNewWindowRequested(BrowserTab sourceTab, CoreWebView2NewWindowRequestedEventArgs args)
     {
-        args.Handled = true;
-        if (!string.IsNullOrWhiteSpace(args.Uri))
-            CreateTab(args.Uri, sourceTab.IsPrivate ? "Anônima" : "Carregando…", select: true, isPrivate: sourceTab.IsPrivate);
+        var deferral = args.GetDeferral();
+        BrowserTab? popupTab = null;
+        try
+        {
+            popupTab = CreateTab("about:blank", sourceTab.IsPrivate ? "Janela anônima" : "Janela de login", select: false, isPrivate: sourceTab.IsPrivate);
+            popupTab.OpenerTab = sourceTab;
+            await EnsureTabLoadedAsync(popupTab, deferInitialNavigation: true);
+            if (popupTab.WebView is null)
+                throw new InvalidOperationException("Não foi possível preparar a janela do site.");
+
+            // Assigning the unopened WebView preserves window.opener and postMessage for OAuth popups.
+            args.NewWindow = popupTab.WebView.CoreWebView2;
+            Tabs.SelectedItem = popupTab.Item;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Debug.WriteLine($"Não foi possível abrir o pop-up do site: {ex}");
+            args.Handled = true;
+            if (popupTab is not null)
+                CloseTab(popupTab);
+            StatusText.Text = "Não foi possível abrir a janela de login do site";
+        }
+        finally
+        {
+            deferral.Complete();
+        }
+    }
+
+    private void OnWindowCloseRequested(BrowserTab tab)
+    {
+        var opener = tab.OpenerTab;
+        if (opener is null)
+            return;
+
+        CloseTab(tab);
+        if (!opener.IsClosed)
+            Tabs.SelectedItem = opener.Item;
     }
 
     private void OnProcessFailed(BrowserTab tab, CoreWebView2ProcessFailedEventArgs args)
