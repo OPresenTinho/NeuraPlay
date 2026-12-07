@@ -5,9 +5,9 @@ Navegador para Windows com abas, favoritos, histórico e recursos voltados a jog
 ## O que funciona
 
 - Abas e sessão restauradas localmente ao abrir o app; Ctrl+T, Ctrl+W, Ctrl+Tab e Ctrl+L.
-- Pop-ups abertos por sites são encaminhados a uma nova aba mantendo a relação com a página de origem, necessária para fluxos de autenticação que usam `window.opener` e `postMessage`; ao fechar o pop-up, o Neura volta à aba original. O Google pode bloquear OAuth em WebViews incorporados por política própria, e o Neura não tenta contornar essa restrição.
+- Pop-ups iniciados por uma ação do usuário são encaminhados a uma nova guia no mesmo perfil, mantendo `window.opener` e `postMessage`; ao fechar o pop-up, o Neura volta à guia original. Solicitações automáticas de novas janelas são bloqueadas para evitar pop-ups sem controle. O Google pode bloquear OAuth em WebViews incorporados por política própria, e o Neura não tenta contornar essa restrição.
 - Guia anônima com Ctrl+Shift+N; usa um perfil WebView2 temporário, não grava histórico/favoritos/sessão e remove os dados temporários ao fechar a última guia anônima ou ao sair do app.
-- Vários perfis locais, cada um com cookies, abas, histórico, favoritos e senhas próprios.
+- Vários perfis locais, cada um com cookies, abas, histórico, favoritos e senhas próprios. Guias de perfis diferentes podem ficar na mesma janela, com o nome do perfil marcado em cada guia, ou o perfil pode ser aberto em uma janela separada.
 - Favoritos na barra abaixo do endereço; Ctrl+D salva ou remove a página. Ctrl+H abre o histórico, onde é possível apagar os registros com confirmação.
 - Senhas importadas do Chrome ou salvas no Cofre Neura aparecem como sugestões ao focar campos de login em HTTPS no mesmo domínio; é preciso escolher a conta e o formulário não é enviado automaticamente.
 - Busca configurável entre Google, Bing e DuckDuckGo.

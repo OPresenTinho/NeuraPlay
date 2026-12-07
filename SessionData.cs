@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.IO;
+using Microsoft.Web.WebView2.Core;
 using System.Windows.Controls;
 using Microsoft.Web.WebView2.Wpf;
 
@@ -94,18 +95,26 @@ internal static class SessionStore
 
 internal sealed class BrowserTab
 {
-    public required TabItem Item { get; init; }
+    public required TabItem Item { get; set; }
     public required Grid Surface { get; init; }
-    public required TextBlock TitleBlock { get; init; }
+    public required TextBlock TitleBlock { get; set; }
+    public required MainWindow OwnerWindow { get; set; }
+    public required BrowserProfile Profile { get; init; }
+    public required BrowserProfileRuntime ProfileRuntime { get; init; }
     public required string Url { get; set; }
     public string Title { get; set; } = "Nova aba";
     public WebView2? WebView { get; set; }
     public BrowserTab? OpenerTab { get; set; }
     public bool IsLoading { get; set; }
+    public Task? LoadTask { get; set; }
     public int RecoveryAttempts { get; set; }
     public string? LastInternalUrl { get; set; }
     public string? PendingAddressBarFileNavigation { get; set; }
+    public EventHandler<CoreWebView2WebResourceRequestedEventArgs>? AdBlockResourceRequestedHandler { get; set; }
+    public string? PrivateUserDataPath { get; set; }
+    public CoreWebView2Environment? PrivateEnvironment { get; set; }
     public bool IsPrivate { get; init; }
+    public bool IsPopupTargetPending { get; set; }
     public bool IsClosed { get; set; }
     public bool IsStartPage => string.IsNullOrWhiteSpace(Url) || Url is "about:ultra-start" or "about:neura-home";
     public bool IsHistoryPage => Url == "about:neura-history";

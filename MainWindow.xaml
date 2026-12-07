@@ -80,6 +80,26 @@
         <Style TargetType="TabControl">
             <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/>
         </Style>
+        <Style x:Key="NeuraDarkScrollBar" TargetType="ScrollBar">
+            <Setter Property="Width" Value="13"/><Setter Property="Background" Value="#081522"/>
+            <Setter Property="Template"><Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                    <Grid Background="#081522">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}" Value="{TemplateBinding Value}" ViewportSize="{TemplateBinding ViewportSize}" Orientation="{TemplateBinding Orientation}">
+                            <Track.Thumb><Thumb><Thumb.Template>
+                                <ControlTemplate TargetType="Thumb">
+                                    <Border x:Name="ThumbBorder" Background="#294C6B" CornerRadius="6" Margin="2"/>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ThumbBorder" Property="Background" Value="#3E78A7"/></Trigger>
+                                        <Trigger Property="IsDragging" Value="True"><Setter TargetName="ThumbBorder" Property="Background" Value="#58BFFF"/></Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Thumb.Template></Thumb></Track.Thumb>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value></Setter>
+        </Style>
         <Style TargetType="TabItem">
             <Setter Property="Foreground" Value="#91A4B9"/><Setter Property="Background" Value="#091625"/>
             <Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="12,8"/><Setter Property="Margin" Value="0,0,5,0"/>
@@ -199,9 +219,10 @@
                 <Grid.RowDefinitions><RowDefinition Height="45"/><RowDefinition Height="53"/><RowDefinition Height="37"/><RowDefinition Height="3"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                 <Grid Grid.Row="0" Background="#0A1422">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <DockPanel LastChildFill="True" Margin="11,0,0,0"><TabControl x:Name="Tabs" SelectionChanged="Tabs_SelectionChanged"/></DockPanel>
+                    <DockPanel LastChildFill="True" Margin="11,0,0,0"><TabControl x:Name="Tabs" SelectionChanged="Tabs_SelectionChanged" PreviewMouseLeftButtonDown="Tabs_PreviewMouseLeftButtonDown" PreviewMouseMove="Tabs_PreviewMouseMove" PreviewMouseLeftButtonUp="Tabs_PreviewMouseLeftButtonUp"/></DockPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
                         <Button x:Name="ProfileButton" Style="{StaticResource ChromeButton}" Content="Padrão" FontSize="11" Padding="10,6" Margin="0,0,4,0" ToolTip="Perfis do Neura Play" Click="ProfileButton_Click"/>
+                        <Button x:Name="WindowButton" Style="{StaticResource ChromeButton}" Content="&#xE8A7;" FontFamily="Segoe MDL2 Assets" FontSize="14" Padding="10,6" Margin="0,0,2,0" ToolTip="Abrir janela com um perfil" Click="WindowButton_Click"/>
                         <Button x:Name="NewTabButton" Style="{StaticResource ChromeButton}" Content="＋" FontSize="18" Padding="12,2" Margin="3,0,0,0" ToolTip="Nova aba (Ctrl+T)" Click="NewTab_Click"/>
                     </StackPanel>
                 </Grid>

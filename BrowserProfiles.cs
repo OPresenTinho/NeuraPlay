@@ -1,5 +1,7 @@
 using System.IO;
 using System.Text.Json;
+using System.Collections.Concurrent;
+using Microsoft.Web.WebView2.Core;
 
 namespace ultra_browser;
 
@@ -7,6 +9,73 @@ internal sealed class BrowserProfile
 {
     public string Id { get; set; } = "default";
     public string Name { get; set; } = "Padrão";
+}
+
+internal sealed class BrowserProfileRuntime
+{
+    private readonly SemaphoreSlim _environmentLock = new(1, 1);
+
+    public BrowserProfileRuntime(string profileId, SessionData session)
+    {
+        ProfileId = profileId;
+        Favorites = session.Favorites ?? [];
+        DeletedFavorites = session.DeletedFavorites ?? [];
+        History = session.History ?? [];
+        AdBlockEnabled = session.AdBlockEnabled;
+        AdBlockAllowedSites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var host in session.AdBlockAllowedSites ?? [])
+            if (AdBlockRules.NormalizeHostname(host) is { } normalizedHost)
+                AdBlockAllowedSites.Add(normalizedHost);
+        PasswordAutosaveEnabled = session.PasswordAutosaveEnabled;
+        GamerMode = session.GamerMode;
+        SearchEngine = session.SearchEngine is "Bing" or "DuckDuckGo" ? session.SearchEngine : "Google";
+    }
+
+    public string ProfileId { get; }
+    public List<FavoriteEntry> Favorites { get; set; }
+    public List<VaultTombstone> DeletedFavorites { get; set; }
+    public List<HistoryEntry> History { get; set; }
+    public List<VaultCredential> VaultPasswords { get; set; } = [];
+    public List<VaultTombstone> DeletedPasswords { get; set; } = [];
+    public HashSet<string> AdBlockAllowedSites { get; set; }
+    public bool AdBlockEnabled { get; set; }
+    public bool PasswordAutosaveEnabled { get; set; }
+    public bool GamerMode { get; set; }
+    public string SearchEngine { get; set; }
+    public string? MasterPassword { get; set; }
+    public bool VaultLoaded { get; set; }
+    public SemaphoreSlim VaultLoadLock { get; } = new(1, 1);
+    public CoreWebView2Environment? Environment { get; set; }
+    public SemaphoreSlim SaveLock { get; } = new(1, 1);
+    public SemaphoreSlim VaultSaveLock { get; } = new(1, 1);
+    public SemaphoreSlim AdBlockExtensionLock { get; } = new(1, 1);
+
+    public async Task<CoreWebView2Environment> EnsureEnvironmentAsync(Func<Task<CoreWebView2Environment>> create)
+    {
+        if (Environment is not null)
+            return Environment;
+
+        await _environmentLock.WaitAsync();
+        try
+        {
+            Environment ??= await create();
+            return Environment;
+        }
+        finally
+        {
+            _environmentLock.Release();
+        }
+    }
+}
+
+internal static class BrowserProfileRuntimeStore
+{
+    private static readonly ConcurrentDictionary<string, BrowserProfileRuntime> Profiles = new(StringComparer.OrdinalIgnoreCase);
+
+    public static BrowserProfileRuntime GetOrCreate(string profileId, SessionData session) =>
+        Profiles.GetOrAdd(profileId, id => new BrowserProfileRuntime(id, session));
+
+    public static bool TryGet(string profileId, out BrowserProfileRuntime runtime) => Profiles.TryGetValue(profileId, out runtime!);
 }
 
 internal static class BrowserProfileStore
@@ -50,9 +119,11 @@ internal static class BrowserProfileStore
         File.WriteAllText(path, json);
     }
 
-    public static string GetDataDirectory(string root, BrowserProfile profile) => profile.Id == "default"
+    public static string GetDataDirectory(string root, BrowserProfile profile) => GetDataDirectory(root, profile.Id);
+
+    public static string GetDataDirectory(string root, string profileId) => profileId == "default"
         ? root
-        : Path.Combine(root, "Profiles", profile.Id);
+        : Path.Combine(root, "Profiles", profileId);
 
     public static bool IsValidId(string? id) => id == "default" || Guid.TryParseExact(id, "N", out _);
 
