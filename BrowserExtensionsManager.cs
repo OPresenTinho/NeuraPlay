@@ -15,6 +15,44 @@ namespace ultra_browser;
 public partial class MainWindow
 {
     private const string MetaMaskChromeExtensionId = "nkbihfbeogaeaoehlefnkodbefgpgknn";
+    private const string UrbanVpnChromeExtensionId = "eppiocemhmnlbhjplcgkofciiegomcon";
+
+    private async Task OpenUrbanVpnFromStartPageAsync(BrowserTab tab)
+    {
+        if (tab.IsClosed || tab.IsPrivate || tab.WebView?.CoreWebView2 is not { } core)
+            return;
+
+        try
+        {
+            var extensions = await core.Profile.GetBrowserExtensionsAsync();
+            var urbanVpn = extensions.FirstOrDefault(extension =>
+                string.Equals(extension.Id, UrbanVpnChromeExtensionId, StringComparison.OrdinalIgnoreCase));
+            if (urbanVpn is null)
+            {
+                StatusText.Text = "Urban VPN não está instalada neste perfil. Instale-a pelo menu Extensões e tente novamente.";
+                return;
+            }
+            if (!urbanVpn.IsEnabled)
+            {
+                StatusText.Text = "Urban VPN está desativada neste perfil. Ative-a no menu Extensões para abrir.";
+                return;
+            }
+
+            var extensionPage = FindExtensionInterfacePage(tab, urbanVpn.Id);
+            if (extensionPage is null)
+            {
+                StatusText.Text = "Não encontrei a interface da Urban VPN. Atualize ou reinstale a extensão neste perfil.";
+                return;
+            }
+
+            await OpenExtensionPopupWindowAsync(tab, urbanVpn.Id, urbanVpn.Name, extensionPage.Value.Url);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            StatusText.Text = "Não foi possível abrir a extensão Urban VPN neste perfil.";
+            Debug.WriteLine($"Urban VPN extension open failed: {ex}");
+        }
+    }
 
     private async void Extensions_Click(object sender, RoutedEventArgs e)
     {

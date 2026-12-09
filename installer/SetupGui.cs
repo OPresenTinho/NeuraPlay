@@ -9,6 +9,8 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Net.Http;
+using System.Security.Cryptography.X509Certificates;
 using System.Windows.Forms;
 
 internal static class SetupEntry
@@ -42,6 +44,150 @@ internal static class SetupEntry
 
 internal static class PackageInstaller
 {
+    private const string DotnetDesktopRuntimeUrl = "https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe";
+    private const string WebView2BootstrapperUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
+    public static void InstallMissingDependencies(Action<string, int> report)
+    {
+        string temporaryDirectory = Path.Combine(Path.GetTempPath(), "NeuraPlay-Setup", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temporaryDirectory);
+        try
+        {
+            if (!HasDesktopRuntime())
+            {
+                string installer = Path.Combine(temporaryDirectory, "windowsdesktop-runtime-win-x64.exe");
+                DownloadMicrosoftInstaller(DotnetDesktopRuntimeUrl, installer, "Baixando .NET 8 Desktop Runtime", report);
+                VerifyMicrosoftSignature(installer);
+                report("Instalando .NET 8 Desktop Runtime… Se o Windows pedir, aprove a janela de segurança.", 15);
+                RunMicrosoftInstaller(installer, "/install /quiet /norestart", true);
+                if (!HasDesktopRuntime()) throw new InvalidOperationException("O .NET 8 Desktop Runtime não foi detectado após a instalação.");
+            }
+
+            if (!HasWebView2Runtime())
+            {
+                string installer = Path.Combine(temporaryDirectory, "MicrosoftEdgeWebView2Setup.exe");
+                DownloadMicrosoftInstaller(WebView2BootstrapperUrl, installer, "Baixando Microsoft Edge WebView2", report);
+                VerifyMicrosoftSignature(installer);
+                report("Instalando Microsoft Edge WebView2…", 32);
+                RunMicrosoftInstaller(installer, "/silent /install", false);
+                if (!HasWebView2Runtime()) throw new InvalidOperationException("O Microsoft Edge WebView2 não foi detectado após a instalação.");
+            }
+        }
+        finally
+        {
+            try { if (Directory.Exists(temporaryDirectory)) Directory.Delete(temporaryDirectory, true); } catch { }
+        }
+    }
+
+    private static void DownloadMicrosoftInstaller(string url, string destination, string label, Action<string, int> report)
+    {
+        report(label + "…", 3);
+        using (HttpClient client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) })
+        using (HttpResponseMessage response = client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
+        {
+            response.EnsureSuccessStatusCode();
+            long total = response.Content.Headers.ContentLength ?? -1;
+            using (Stream input = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+            using (FileStream output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                byte[] buffer = new byte[65536];
+                long received = 0;
+                int count;
+                while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    output.Write(buffer, 0, count);
+                    received += count;
+                    if (total > 0)
+                    {
+                        int percent = (int)Math.Min(12, received * 12 / total);
+                        report(label + "… " + (received / (1024 * 1024)) + " MB", 3 + percent);
+                    }
+                }
+                output.Flush(true);
+            }
+        }
+        if (!File.Exists(destination) || new FileInfo(destination).Length < 1024 * 1024)
+            throw new InvalidDataException("O download do componente da Microsoft ficou incompleto.");
+    }
+
+    private static void VerifyMicrosoftSignature(string path)
+    {
+        using (X509Certificate2 certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(path)))
+        {
+            string publisher = certificate.GetNameInfo(X509NameType.SimpleName, false);
+            if (publisher.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) < 0 || !IsAuthenticodeTrusted(path))
+                throw new InvalidDataException("A assinatura digital do instalador baixado não pôde ser validada como sendo da Microsoft. Nenhum arquivo foi executado.");
+        }
+    }
+
+    private static bool IsAuthenticodeTrusted(string path)
+    {
+        Guid action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+        WinTrustFileInfo file = new WinTrustFileInfo { cbStruct = (uint)Marshal.SizeOf(typeof(WinTrustFileInfo)), pcwszFilePath = Path.GetFullPath(path) };
+        IntPtr filePointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WinTrustFileInfo)));
+        try
+        {
+            Marshal.StructureToPtr(file, filePointer, false);
+            WinTrustData data = new WinTrustData
+            {
+                cbStruct = (uint)Marshal.SizeOf(typeof(WinTrustData)),
+                dwUIChoice = 2,
+                dwUnionChoice = 1,
+                pFile = filePointer,
+                dwStateAction = 0
+            };
+            return WinVerifyTrust(IntPtr.Zero, ref action, ref data) == 0;
+        }
+        finally
+        {
+            Marshal.DestroyStructure<WinTrustFileInfo>(filePointer);
+            Marshal.FreeHGlobal(filePointer);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustFileInfo
+    {
+        public uint cbStruct;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pcwszFilePath;
+        public IntPtr hFile;
+        public IntPtr pgKnownSubject;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WinTrustData
+    {
+        public uint cbStruct;
+        public IntPtr pPolicyCallbackData;
+        public IntPtr pSIPClientData;
+        public uint dwUIChoice;
+        public uint fdwRevocationChecks;
+        public uint dwUnionChoice;
+        public IntPtr pFile;
+        public uint dwStateAction;
+        public IntPtr hWVTStateData;
+        public IntPtr pwszURLReference;
+        public uint dwProvFlags;
+        public uint dwUIContext;
+        public IntPtr pSignatureSettings;
+    }
+
+    [DllImport("wintrust.dll", ExactSpelling = true, PreserveSig = true)]
+    private static extern int WinVerifyTrust(IntPtr hwnd, ref Guid actionId, ref WinTrustData data);
+
+    private static void RunMicrosoftInstaller(string path, string arguments, bool elevate)
+    {
+        ProcessStartInfo info = new ProcessStartInfo(path, arguments) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
+        if (elevate) info.Verb = "runas";
+        using (Process process = Process.Start(info))
+        {
+            if (process == null || !process.WaitForExit(10 * 60 * 1000))
+                throw new TimeoutException("A instalação de um componente da Microsoft demorou mais que o esperado.");
+            if (process.ExitCode != 0 && process.ExitCode != 3010)
+                throw new InvalidOperationException("O instalador oficial da Microsoft terminou com o código " + process.ExitCode + ".");
+        }
+    }
+
     public static int ApplyUpdate(string[] args)
     {
         try
@@ -151,7 +297,8 @@ internal static class PackageInstaller
     public static bool HasDesktopRuntime()
     {
         string[] locations = new string[] {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe")
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "dotnet", "dotnet.exe")
         };
         foreach (string dotnet in locations)
         {
@@ -322,8 +469,8 @@ internal sealed class InstallerForm : Form
     private static readonly Color TextMain = Color.FromArgb(238, 245, 253);
     private static readonly Color TextSoft = Color.FromArgb(154, 178, 202);
     private readonly TextBox pathBox;
-    private readonly CheckBox desktopShortcut;
-    private readonly CheckBox openAfterInstall;
+    private readonly ThemeToggle desktopShortcut;
+    private readonly ThemeToggle openAfterInstall;
     private readonly Label runtimeValue;
     private readonly Label webViewValue;
     private readonly Label statusLabel;
@@ -338,7 +485,7 @@ internal sealed class InstallerForm : Form
     public InstallerForm()
     {
         Text = "Instalador do Neura Play";
-        ClientSize = new Size(900, 590);
+        ClientSize = new Size(1120, 720);
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Canvas;
@@ -360,62 +507,66 @@ internal sealed class InstallerForm : Form
         content.Controls.Add(completePage);
         content.Controls.Add(welcomePage);
 
-        AddLabel(welcomePage, "Instalar Neura Play", 26, FontStyle.Bold, TextMain, 34, 30, 580, 40);
-        AddLabel(welcomePage, "Use backups criptografados para levar favoritos e senhas entre PCs.", 10, FontStyle.Regular, TextSoft, 36, 75, 565, 24);
-        AddLine(welcomePage, 36, 111, 570);
+        AddLabel(welcomePage, "Instalar Neura Play", 26, FontStyle.Bold, TextMain, 34, 28, 600, 42);
+        AddLabel(welcomePage, "Seu navegador para jogar e navegar, pronto em poucos passos.", 10, FontStyle.Regular, TextSoft, 36, 76, 680, 24);
+        AddLine(welcomePage, 36, 116, 742);
 
-        AddLabel(welcomePage, "LOCAL DE INSTALAÇÃO", 8, FontStyle.Bold, TextSoft, 38, 132, 250, 20);
+        AddLabel(welcomePage, "ONDE INSTALAR", 8, FontStyle.Bold, TextSoft, 38, 137, 250, 18);
+        Panel locationCard = new RoundedCard { Location = new Point(32, 160), Size = new Size(746, 96), BackColor = Surface, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+        AddLabel(locationCard, "Pasta do aplicativo", 9, FontStyle.Bold, TextMain, 17, 12, 220, 18);
         pathBox = new TextBox
         {
             Text = installPath,
-            Location = new Point(38, 158),
-            Size = new Size(425, 36),
+            Location = new Point(17, 40),
+            Size = new Size(546, 34),
             BorderStyle = BorderStyle.FixedSingle,
             BackColor = Surface,
             ForeColor = TextMain,
             Font = new Font("Segoe UI", 9.0f),
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
-        welcomePage.Controls.Add(pathBox);
+        locationCard.Controls.Add(pathBox);
         Button browse = MakeButton("Escolher pasta", false);
-        browse.Location = new Point(474, 157);
-        browse.Size = new Size(126, 37);
+        browse.Location = new Point(576, 38);
+        browse.Size = new Size(151, 37);
         browse.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         browse.Click += Browse_Click;
-        welcomePage.Controls.Add(browse);
+        locationCard.Controls.Add(browse);
+        welcomePage.Controls.Add(locationCard);
 
-        Panel privacyCard = new RoundedCard { Location = new Point(38, 211), Size = new Size(562, 47), BackColor = Surface, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-        Label shield = AddLabel(privacyCard, "✓", 16, FontStyle.Bold, Cyan, 13, 12, 25, 24);
-        AddLabel(privacyCard, "Instalação por usuário, sem pedir privilégios de administrador.", 9, FontStyle.Regular, TextMain, 43, 12, 500, 24);
+        Panel privacyCard = new RoundedCard { Location = new Point(32, 270), Size = new Size(746, 55), BackColor = Surface2, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+        AddLabel(privacyCard, "◈", 16, FontStyle.Bold, Cyan, 16, 14, 24, 25);
+        AddLabel(privacyCard, "Instalação no seu perfil do Windows. Os dados do navegador ficam preservados ao atualizar.", 9, FontStyle.Regular, TextMain, 50, 17, 665, 22);
         welcomePage.Controls.Add(privacyCard);
 
-        AddLabel(welcomePage, "REQUISITOS DO NAVEGADOR", 8, FontStyle.Bold, TextSoft, 38, 276, 300, 20);
-        Panel requirements = new RoundedCard { Location = new Point(38, 301), Size = new Size(562, 103), BackColor = Surface, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+        AddLabel(welcomePage, "COMPONENTES", 8, FontStyle.Bold, TextSoft, 38, 333, 300, 18);
+        AddLabel(welcomePage, "O instalador confere e baixa automaticamente o que estiver faltando.", 9, FontStyle.Regular, TextSoft, 38, 354, 650, 19);
+        Panel requirements = new RoundedCard { Location = new Point(32, 382), Size = new Size(746, 125), BackColor = Surface, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         AddStatusRow(requirements, "Windows 10/11 · 64 bits", "Compatível", true, 0);
         bool hasDotnet = PackageInstaller.HasDesktopRuntime();
         bool hasWebView = PackageInstaller.HasWebView2Runtime();
-        AddStatusRow(requirements, ".NET 8 Desktop Runtime", hasDotnet ? "Encontrado" : "Precisa instalar", hasDotnet, 1);
-        AddStatusRow(requirements, "Microsoft Edge WebView2", hasWebView ? "Encontrado" : "Precisa instalar", hasWebView, 2);
+        AddStatusRow(requirements, ".NET 8 Desktop Runtime", hasDotnet ? "Pronto" : "Será instalado", hasDotnet, 1);
+        AddStatusRow(requirements, "Microsoft Edge WebView2", hasWebView ? "Pronto" : "Será instalado", hasWebView, 2);
         runtimeValue = requirements.Controls[5] as Label;
         webViewValue = requirements.Controls[8] as Label;
         welcomePage.Controls.Add(requirements);
 
-        desktopShortcut = new CheckBox { Text = "Criar atalho na Área de Trabalho", Checked = true, AutoSize = true, Location = new Point(39, 412), ForeColor = TextSoft, BackColor = Canvas, Font = new Font("Segoe UI", 9.0f) };
-        openAfterInstall = new CheckBox { Text = "Abrir o Neura Play ao concluir", Checked = false, AutoSize = true, Location = new Point(39, 436), ForeColor = TextSoft, BackColor = Canvas, Font = new Font("Segoe UI", 9.0f) };
+        desktopShortcut = new ThemeToggle { Text = "Criar atalho na Área de Trabalho", Checked = true, Location = new Point(38, 518), Size = new Size(320, 24), ForeColor = TextSoft, BackColor = Canvas };
+        openAfterInstall = new ThemeToggle { Text = "Abrir o Neura Play ao concluir", Checked = false, Location = new Point(38, 546), Size = new Size(320, 24), ForeColor = TextSoft, BackColor = Canvas };
         welcomePage.Controls.Add(desktopShortcut);
         welcomePage.Controls.Add(openAfterInstall);
 
-        statusLabel = AddLabel(welcomePage, "Pronto para instalar no seu perfil do Windows.", 8, FontStyle.Regular, TextSoft, 39, 461, 400, 20);
-        progress = new SmoothProgressBar { Location = new Point(39, 483), Size = new Size(560, 8), Value = 0, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+        statusLabel = AddLabel(welcomePage, "Pronto para instalar", 8, FontStyle.Regular, TextSoft, 38, 580, 670, 18);
+        progress = new SmoothProgressBar { Location = new Point(38, 604), Size = new Size(740, 8), Value = 0, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
         welcomePage.Controls.Add(progress);
 
         Button cancel = MakeButton("Cancelar", false);
-        cancel.Location = new Point(338, 497);
+        cancel.Location = new Point(554, 620);
         cancel.Size = new Size(105, 40);
         cancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         cancel.Click += delegate { Close(); };
         installButton = MakeButton("Instalar Neura Play", true);
-        installButton.Location = new Point(451, 497);
+        installButton.Location = new Point(669, 620);
         installButton.Size = new Size(149, 40);
         installButton.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         installButton.Font = new Font("Segoe UI", 9.0f, FontStyle.Bold);
@@ -426,9 +577,23 @@ internal sealed class InstallerForm : Form
         BuildCompletePage();
         worker = new BackgroundWorker { WorkerReportsProgress = true };
         worker.DoWork += Worker_DoWork;
-        worker.ProgressChanged += delegate(object sender, ProgressChangedEventArgs e) { progress.Value = Math.Max(0, Math.Min(100, e.ProgressPercentage)); statusLabel.Text = "Instalando arquivos do navegador… " + e.ProgressPercentage + "%"; };
+        worker.ProgressChanged += delegate(object sender, ProgressChangedEventArgs e)
+        {
+            progress.Value = Math.Max(0, Math.Min(100, e.ProgressPercentage));
+            statusLabel.Text = e.UserState as string ?? "Preparando a instalação…";
+        };
         worker.RunWorkerCompleted += Worker_Completed;
         RefreshRequirementAction();
+        Rectangle workArea = Screen.PrimaryScreen.WorkingArea;
+        float fit = Math.Min(1f, Math.Min((workArea.Width - 24f) / 1120f, (workArea.Height - 24f) / 720f));
+        fit = Math.Max(0.72f, fit);
+        if (fit < 0.999f)
+        {
+            MinimumSize = Size.Empty;
+            Scale(new SizeF(fit, fit));
+            ClientSize = new Size((int)Math.Round(1120 * fit), (int)Math.Round(720 * fit));
+            MinimumSize = new Size((int)Math.Round(1020 * fit), (int)Math.Round(680 * fit));
+        }
         System.Windows.Forms.Timer fade = new System.Windows.Forms.Timer { Interval = 15 };
         int fadeFrame = 0;
         fade.Tick += delegate
@@ -466,11 +631,11 @@ internal sealed class InstallerForm : Form
         Panel bar = new Panel { Dock = DockStyle.Top, Height = 42, BackColor = Color.FromArgb(5, 13, 24) };
         PictureBox icon = new PictureBox { Size = new Size(22, 22), Location = new Point(15, 10), SizeMode = PictureBoxSizeMode.StretchImage, Image = InstallerBrand.CreateLogoBitmap() };
         Label title = new Label { Text = "NEURA PLAY  |  INSTALADOR", AutoSize = true, Location = new Point(45, 13), ForeColor = TextSoft, Font = new Font("Segoe UI", 8.0f, FontStyle.Bold) };
-        Button close = new Button { Text = "×", Location = new Point(858, 0), Size = new Size(42, 42), FlatStyle = FlatStyle.Flat, ForeColor = TextSoft, BackColor = Color.Transparent, Font = new Font("Segoe UI", 17.0f) };
+        Button close = new Button { Text = "×", Location = new Point(1078, 0), Size = new Size(42, 48), Anchor = AnchorStyles.Top | AnchorStyles.Right, FlatStyle = FlatStyle.Flat, ForeColor = TextSoft, BackColor = Color.Transparent, Font = new Font("Segoe UI", 17.0f) };
         close.FlatAppearance.BorderSize = 0;
         close.FlatAppearance.MouseOverBackColor = Color.FromArgb(190, 50, 70);
         close.Click += delegate { Close(); };
-        Button minimize = new Button { Text = "—", Location = new Point(816, 0), Size = new Size(42, 42), FlatStyle = FlatStyle.Flat, ForeColor = TextSoft, BackColor = Color.Transparent, Font = new Font("Segoe UI", 11.0f) };
+        Button minimize = new Button { Text = "—", Location = new Point(1036, 0), Size = new Size(42, 48), Anchor = AnchorStyles.Top | AnchorStyles.Right, FlatStyle = FlatStyle.Flat, ForeColor = TextSoft, BackColor = Color.Transparent, Font = new Font("Segoe UI", 11.0f) };
         minimize.FlatAppearance.BorderSize = 0;
         minimize.FlatAppearance.MouseOverBackColor = Surface2;
         minimize.Click += delegate { WindowState = FormWindowState.Minimized; };
@@ -485,35 +650,47 @@ internal sealed class InstallerForm : Form
 
     private Panel BuildBrandPanel()
     {
-        BrandPanel panel = new BrandPanel { Dock = DockStyle.Left, Width = 245 };
-        Label brand = AddLabel(panel, "NEURA", 23, FontStyle.Bold, TextMain, 28, 30, 185, 36);
-        AddLabel(panel, "PLAY BROWSER", 8, FontStyle.Bold, Cyan, 30, 67, 180, 20);
-        Panel line = new Panel { Location = new Point(29, 105), Size = new Size(185, 1), BackColor = Color.FromArgb(52, 103, 156) };
+        BrandPanel panel = new BrandPanel { Dock = DockStyle.Left, Width = 300 };
+        PictureBox logo = new PictureBox { Size = new Size(52, 52), Location = new Point(30, 32), SizeMode = PictureBoxSizeMode.StretchImage, Image = InstallerBrand.CreateLogoBitmap() };
+        panel.Controls.Add(logo);
+        Label brand = AddLabel(panel, "NEURA", 24, FontStyle.Bold, TextMain, 95, 35, 165, 34);
+        AddLabel(panel, "PLAY BROWSER", 8, FontStyle.Bold, Cyan, 97, 70, 170, 18);
+        Panel line = new Panel { Location = new Point(30, 112), Size = new Size(238, 1), BackColor = Color.FromArgb(52, 103, 156) };
         panel.Controls.Add(line);
-        Label rhythm = AddLabel(panel, "NAVEGADOR\nPARA O SEU RITMO", 14, FontStyle.Bold, TextMain, 29, 133, 205, 58);
+        AddLabel(panel, "BEM-VINDO AO NEURA", 8, FontStyle.Bold, Cyan, 31, 144, 230, 18);
+        Label rhythm = AddLabel(panel, "Navegue.\nJogue.\nContinue de onde parou.", 19, FontStyle.Bold, TextMain, 29, 174, 238, 96);
         rhythm.AutoEllipsis = false;
-        AddLabel(panel, "Jogue, navegue e mantenha\nsuas páginas por perto.", 9, FontStyle.Regular, Color.FromArgb(174, 197, 220), 30, 208, 187, 46);
-        AddFeature(panel, "Abas para seus jogos", 285);
-        AddFeature(panel, "Favoritos entre PCs", 321);
-        AddFeature(panel, "Cofre criptografado", 357);
-        AddLabel(panel, "WINDOWS 10  ·  WINDOWS 11", 7, FontStyle.Bold, Color.FromArgb(158, 188, 218), 29, 510, 198, 18);
-        AddLabel(panel, "NEURA PLAY  •  " + (Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0"), 7, FontStyle.Regular, Color.FromArgb(131, 162, 194), 29, 532, 190, 16);
+        AddLabel(panel, "Uma configuração rápida e suas páginas prontas para continuar.", 9, FontStyle.Regular, Color.FromArgb(174, 197, 220), 31, 286, 228, 52);
+        AddLabel(panel, "O QUE VEM COM O NEURA", 8, FontStyle.Bold, Color.FromArgb(144, 178, 211), 31, 375, 225, 18);
+        AddFeature(panel, "Abas e perfis", 408);
+        AddFeature(panel, "Ferramentas para jogos", 443);
+        AddFeature(panel, "Navegação com WebView2", 478);
+        Panel versionCard = new RoundedCard { Location = new Point(22, 600), Size = new Size(256, 54), BackColor = Color.FromArgb(9, 25, 43) };
+        AddLabel(versionCard, "WINDOWS 10 / 11 · 64 BITS", 8, FontStyle.Bold, Color.FromArgb(158, 188, 218), 14, 9, 220, 17);
+        AddLabel(versionCard, "NEURA PLAY  •  " + (Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0"), 7, FontStyle.Regular, Color.FromArgb(131, 162, 194), 14, 30, 225, 15);
+        panel.Controls.Add(versionCard);
         return panel;
     }
 
     private void BuildCompletePage()
     {
-        successGlyph = new SuccessGlyph { Location = new Point(277, 122), Size = new Size(76, 76), BackColor = Canvas };
-        completePage.Controls.Add(successGlyph);
-        AddLabel(completePage, "Instalação concluída!", 24, FontStyle.Bold, TextMain, 270, 218, 330, 40);
-        AddLabel(completePage, "O Neura Play já está instalado e pronto para abrir.\nSeus dados existentes foram preservados.", 10, FontStyle.Regular, TextSoft, 272, 266, 370, 52);
+        Panel successCard = new RoundedCard { Location = new Point(56, 120), Size = new Size(706, 390), BackColor = Surface };
+        completePage.Controls.Add(successCard);
+        successGlyph = new SuccessGlyph { Location = new Point(315, 55), Size = new Size(76, 76), BackColor = Surface };
+        successCard.Controls.Add(successGlyph);
+        AddLabel(successCard, "Instalação concluída", 24, FontStyle.Bold, TextMain, 145, 158, 420, 42);
+        AddLabel(successCard, "O Neura Play está instalado e pronto para abrir.\nSeus dados existentes foram preservados.", 10, FontStyle.Regular, TextSoft, 142, 208, 430, 48);
+        Panel ready = new RoundedCard { Location = new Point(143, 274), Size = new Size(420, 47), BackColor = Color.FromArgb(9, 38, 42) };
+        AddLabel(ready, "✓", 15, FontStyle.Bold, Color.FromArgb(104, 224, 172), 17, 12, 22, 23);
+        AddLabel(ready, "Atalho criado no menu Iniciar", 9, FontStyle.Regular, TextMain, 48, 13, 350, 22);
+        successCard.Controls.Add(ready);
         Button finish = MakeButton("Concluir", false);
-        finish.Location = new Point(480, 497);
+        finish.Location = new Point(580, 620);
         finish.Size = new Size(120, 40);
         finish.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         finish.Click += delegate { Close(); };
         Button open = MakeButton("Abrir Neura Play", true);
-        open.Location = new Point(324, 497);
+        open.Location = new Point(424, 620);
         open.Size = new Size(148, 40);
         open.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         open.Click += delegate { LaunchBrowser(); };
@@ -523,10 +700,10 @@ internal sealed class InstallerForm : Form
 
     private void AddStatusRow(Panel host, string name, string value, bool ok, int row)
     {
-        int y = 10 + row * 30;
-        Label dot = AddLabel(host, ok ? "●" : "●", 9, FontStyle.Bold, ok ? Color.FromArgb(104, 224, 172) : Color.FromArgb(255, 191, 91), 14, y + 3, 18, 19);
-        AddLabel(host, name, 9, FontStyle.Regular, TextMain, 39, y + 2, 330, 20);
-        AddLabel(host, value, 8, FontStyle.Bold, ok ? Color.FromArgb(104, 224, 172) : Color.FromArgb(255, 191, 91), 425, y + 3, 120, 18);
+        int y = 12 + row * 38;
+        AddLabel(host, "●", 9, FontStyle.Bold, ok ? Color.FromArgb(104, 224, 172) : Color.FromArgb(255, 191, 91), 16, y + 3, 18, 19);
+        AddLabel(host, name, 9, FontStyle.Regular, TextMain, 43, y + 2, 390, 20);
+        AddLabel(host, value, 8, FontStyle.Bold, ok ? Color.FromArgb(104, 224, 172) : Color.FromArgb(255, 191, 91), 596, y + 3, 128, 18);
     }
 
     private void AddFeature(Panel panel, string text, int y)
@@ -577,10 +754,10 @@ internal sealed class InstallerForm : Form
     {
         bool needsDesktop = !PackageInstaller.HasDesktopRuntime();
         bool needsWebView = !PackageInstaller.HasWebView2Runtime();
-        installButton.Text = needsDesktop || needsWebView ? "Ver requisitos" : "Instalar Neura Play";
-        runtimeValue.Text = needsDesktop ? "Precisa instalar" : "Encontrado";
+        installButton.Text = "Instalar Neura Play";
+        runtimeValue.Text = needsDesktop ? "Será instalado" : "Pronto";
         runtimeValue.ForeColor = needsDesktop ? Color.FromArgb(255, 191, 91) : Color.FromArgb(104, 224, 172);
-        webViewValue.Text = needsWebView ? "Precisa instalar" : "Encontrado";
+        webViewValue.Text = needsWebView ? "Será instalado" : "Pronto";
         webViewValue.ForeColor = needsWebView ? Color.FromArgb(255, 191, 91) : Color.FromArgb(104, 224, 172);
     }
 
@@ -589,18 +766,6 @@ internal sealed class InstallerForm : Form
         if (!Environment.Is64BitOperatingSystem)
         {
             ThemeDialog.Show(this, "Este pacote requer Windows de 64 bits.", "Requisito não atendido", false);
-            return;
-        }
-        if (!PackageInstaller.HasDesktopRuntime())
-        {
-            bool open = ThemeDialog.Show(this, "É necessário instalar o .NET 8 Desktop Runtime x64 antes de continuar. Quer abrir a página oficial de download?", "Falta um requisito", true);
-            if (open) Process.Start("https://dotnet.microsoft.com/en-us/download/dotnet/8.0");
-            return;
-        }
-        if (!PackageInstaller.HasWebView2Runtime())
-        {
-            bool open = ThemeDialog.Show(this, "O motor Microsoft Edge WebView2 não foi encontrado. Quer abrir a página oficial para instalá-lo?", "Falta um requisito", true);
-            if (open) Process.Start("https://developer.microsoft.com/microsoft-edge/webview2/");
             return;
         }
         string selectedPath = Path.GetFullPath(pathBox.Text.Trim());
@@ -623,19 +788,21 @@ internal sealed class InstallerForm : Form
         desktopShortcut.Enabled = false;
         openAfterInstall.Enabled = false;
         installButton.Enabled = false;
-        statusLabel.Text = "Preparando a instalação…";
+        statusLabel.Text = "Verificando componentes necessários…";
         progress.Value = 0;
         worker.RunWorkerAsync();
     }
 
     private void Worker_DoWork(object sender, DoWorkEventArgs e)
     {
+        PackageInstaller.InstallMissingDependencies(delegate(string message, int value) { worker.ReportProgress(value, message); });
+        worker.ReportProgress(38, "Instalando arquivos do Neura Play…");
         PackageInstaller.ExtractPayload(installPath, delegate(int value) { worker.ReportProgress(value); });
         string setupCopy = Path.Combine(installPath, "NeuraPlay-Setup.exe");
         string runningSetup = Application.ExecutablePath;
         if (!string.Equals(Path.GetFullPath(runningSetup), Path.GetFullPath(setupCopy), StringComparison.OrdinalIgnoreCase))
             File.Copy(runningSetup, setupCopy, true);
-        worker.ReportProgress(96);
+        worker.ReportProgress(96, "Criando atalhos e finalizando…");
     }
 
     private void Worker_Completed(object sender, RunWorkerCompletedEventArgs e)
@@ -646,7 +813,8 @@ internal sealed class InstallerForm : Form
             desktopShortcut.Enabled = true;
             openAfterInstall.Enabled = true;
             installButton.Enabled = true;
-            statusLabel.Text = "Não foi possível terminar a instalação.";
+            statusLabel.Text = "Não foi possível concluir. Confira sua conexão e tente novamente.";
+            RefreshRequirementAction();
             ThemeDialog.Show(this, "A instalação não foi concluída.\n\n" + e.Error.Message, "Erro ao instalar", false);
             return;
         }
@@ -660,6 +828,7 @@ internal sealed class InstallerForm : Form
             PackageInstaller.RegisterUninstall(installPath, Path.Combine(installPath, "NeuraPlay-Setup.exe"));
             progress.Value = 100;
             statusLabel.Text = "Concluído. Seus dados do navegador foram preservados.";
+            RefreshRequirementAction();
             welcomePage.Visible = false;
             completePage.Visible = true;
             successGlyph.Play();
@@ -703,26 +872,56 @@ internal sealed class UninstallForm : Form
     public UninstallForm()
     {
         Text = "Remover Neura Play";
-        ClientSize = new Size(550, 300);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
+        ClientSize = new Size(620, 390);
+        FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(7, 16, 29);
         ForeColor = Color.FromArgb(238, 245, 253);
         Font = new Font("Segoe UI", 9.0f);
-        MaximizeBox = false;
         Icon = InstallerBrand.CreateIcon();
-        Label title = new Label { Text = "Remover Neura Play", Font = new Font("Segoe UI", 19.0f, FontStyle.Bold), ForeColor = Color.FromArgb(238, 245, 253), Location = new Point(28, 30), Size = new Size(470, 38) };
-        Label message = new Label { Text = "O programa e os atalhos serão removidos deste PC.\n\nSeu perfil, histórico, favoritos, senhas locais e cofre do Drive serão preservados.", Font = new Font("Segoe UI", 10.0f), ForeColor = Color.FromArgb(163, 188, 211), Location = new Point(30, 88), Size = new Size(480, 80) };
-        Button cancel = new Button { Text = "Cancelar", Location = new Point(286, 214), Size = new Size(100, 38), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(17, 38, 63), ForeColor = Color.White };
-        cancel.FlatAppearance.BorderColor = Color.FromArgb(45, 83, 123);
+        DoubleBuffered = true;
+        Panel titleBar = new Panel { Dock = DockStyle.Top, Height = 48, BackColor = Color.FromArgb(5, 13, 24) };
+        titleBar.Controls.Add(new PictureBox { Size = new Size(23, 23), Location = new Point(17, 12), SizeMode = PictureBoxSizeMode.StretchImage, Image = InstallerBrand.CreateLogoBitmap() });
+        titleBar.Controls.Add(new Label { Text = "NEURA PLAY  |  DESINSTALADOR", AutoSize = true, Location = new Point(51, 16), ForeColor = Color.FromArgb(154, 178, 202), Font = new Font("Segoe UI", 8.0f, FontStyle.Bold) });
+        Button close = new Button { Text = "×", Location = new Point(574, 0), Size = new Size(46, 48), Anchor = AnchorStyles.Top | AnchorStyles.Right, FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(154, 178, 202), BackColor = Color.Transparent, Font = new Font("Segoe UI", 17.0f) };
+        close.FlatAppearance.BorderSize = 0;
+        close.FlatAppearance.MouseOverBackColor = Color.FromArgb(190, 50, 70);
+        close.Click += delegate { Close(); };
+        titleBar.Controls.Add(close);
+        Controls.Add(titleBar);
+        AddLabel("Remover Neura Play", 23, FontStyle.Bold, Color.FromArgb(238, 245, 253), 34, 83, 540, 38);
+        Panel info = new RoundedCard { Location = new Point(30, 143), Size = new Size(560, 109), BackColor = Color.FromArgb(12, 28, 48) };
+        AddLabel(info, "i", 16, FontStyle.Bold, Color.FromArgb(86, 211, 255), 19, 20, 26, 30);
+        AddLabel(info, "O aplicativo e os atalhos serão removidos deste PC.\nSeu perfil, histórico, favoritos e senhas locais serão preservados.", 9, FontStyle.Regular, Color.FromArgb(163, 188, 211), 58, 20, 480, 55);
+        Controls.Add(info);
+        Button cancel = MakeActionButton("Cancelar", false);
+        cancel.Location = new Point(369, 315);
+        cancel.Size = new Size(101, 40);
         cancel.Click += delegate { Close(); };
-        Button remove = new Button { Text = "Remover", Location = new Point(394, 214), Size = new Size(110, 38), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(194, 62, 78), ForeColor = Color.White, Font = new Font("Segoe UI", 9.0f, FontStyle.Bold) };
-        remove.FlatAppearance.BorderSize = 0;
+        Button remove = MakeActionButton("Remover", true);
+        remove.Location = new Point(480, 315);
+        remove.Size = new Size(110, 40);
         remove.Click += Remove_Click;
-        Controls.Add(title);
-        Controls.Add(message);
         Controls.Add(cancel);
         Controls.Add(remove);
+    }
+
+    private void AddLabel(string text, float size, FontStyle style, Color color, int x, int y, int width, int height)
+    {
+        Controls.Add(new Label { Text = text, Font = new Font("Segoe UI", size, style), ForeColor = color, BackColor = Color.Transparent, Location = new Point(x, y), Size = new Size(width, height) });
+    }
+
+    private void AddLabel(Control parent, string text, float size, FontStyle style, Color color, int x, int y, int width, int height)
+    {
+        parent.Controls.Add(new Label { Text = text, Font = new Font("Segoe UI", size, style), ForeColor = color, BackColor = Color.Transparent, Location = new Point(x, y), Size = new Size(width, height) });
+    }
+
+    private Button MakeActionButton(string text, bool primary)
+    {
+        SmoothButton button = new SmoothButton { Text = text, ForeColor = Color.FromArgb(238, 245, 253), Font = new Font("Segoe UI", 9.0f, primary ? FontStyle.Bold : FontStyle.Regular), Cursor = Cursors.Hand };
+        button.SetPalette(primary ? Color.FromArgb(38, 137, 255) : Color.FromArgb(17, 38, 63), primary ? Color.FromArgb(68, 161, 255) : Color.FromArgb(27, 57, 89), Color.FromArgb(45, 83, 123));
+        button.FlatAppearance.BorderSize = 0;
+        return button;
     }
 
     private void Remove_Click(object sender, EventArgs e)
@@ -761,33 +960,42 @@ internal static class ThemeDialog
         using (Form dialog = new Form())
         {
             dialog.Text = title;
-            dialog.ClientSize = new Size(465, question ? 230 : 210);
-            dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+            dialog.ClientSize = new Size(500, 255);
+            dialog.FormBorderStyle = FormBorderStyle.None;
             dialog.StartPosition = FormStartPosition.CenterParent;
-            dialog.MaximizeBox = false;
-            dialog.MinimizeBox = false;
+            dialog.ShowInTaskbar = false;
             dialog.BackColor = Color.FromArgb(7, 16, 29);
             dialog.ForeColor = Color.FromArgb(238, 245, 253);
             dialog.Font = new Font("Segoe UI", 9.0f);
-            Label heading = new Label { Text = title, Font = new Font("Segoe UI", 15.0f, FontStyle.Bold), Location = new Point(24, 20), Size = new Size(415, 32), ForeColor = Color.FromArgb(238, 245, 253) };
-            Label body = new Label { Text = message, Font = new Font("Segoe UI", 9.0f), Location = new Point(25, 65), Size = new Size(410, question ? 85 : 80), ForeColor = Color.FromArgb(163, 188, 211) };
-            Button primary = new Button { Text = question ? "Continuar" : "Fechar", Location = new Point(question ? 300 : 335, question ? 170 : 150), Size = new Size(105, 36), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(38, 137, 255), ForeColor = Color.White, DialogResult = DialogResult.Yes };
-            primary.FlatAppearance.BorderSize = 0;
-            dialog.Controls.Add(heading);
+            Panel titleBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Color.FromArgb(5, 13, 24) };
+            titleBar.Controls.Add(new PictureBox { Size = new Size(22, 22), Location = new Point(16, 12), SizeMode = PictureBoxSizeMode.StretchImage, Image = InstallerBrand.CreateLogoBitmap() });
+            titleBar.Controls.Add(new Label { Text = title, AutoSize = true, Location = new Point(48, 15), ForeColor = Color.FromArgb(154, 178, 202), Font = new Font("Segoe UI", 8.0f, FontStyle.Bold) });
+            Button close = new Button { Text = "×", Location = new Point(454, 0), Size = new Size(46, 46), Anchor = AnchorStyles.Top | AnchorStyles.Right, FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(154, 178, 202), BackColor = Color.Transparent, Font = new Font("Segoe UI", 17.0f), DialogResult = DialogResult.No };
+            close.FlatAppearance.BorderSize = 0;
+            close.FlatAppearance.MouseOverBackColor = Color.FromArgb(190, 50, 70);
+            titleBar.Controls.Add(close);
+            dialog.Controls.Add(titleBar);
+            dialog.Controls.Add(new Label { Text = question ? "Confirme esta etapa" : "Algo precisa de atenção", Font = new Font("Segoe UI", 16.0f, FontStyle.Bold), Location = new Point(29, 76), Size = new Size(435, 34), ForeColor = Color.FromArgb(238, 245, 253) });
+            Label body = new Label { Text = message, Font = new Font("Segoe UI", 9.0f), Location = new Point(30, 119), Size = new Size(438, 72), ForeColor = Color.FromArgb(163, 188, 211) };
             dialog.Controls.Add(body);
+            Button primary = new Button { Text = question ? "Continuar" : "Fechar", Location = new Point(question ? 365 : 365, 202), Size = new Size(105, 38), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(38, 137, 255), ForeColor = Color.White, DialogResult = DialogResult.Yes };
+            primary.FlatAppearance.BorderSize = 0;
+            primary.FlatAppearance.MouseOverBackColor = Color.FromArgb(68, 161, 255);
             dialog.Controls.Add(primary);
             if (question)
             {
-                Button secondary = new Button { Text = "Voltar", Location = new Point(190, 170), Size = new Size(100, 36), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(17, 38, 63), ForeColor = Color.White, DialogResult = DialogResult.No };
+                Button secondary = new Button { Text = "Voltar", Location = new Point(254, 202), Size = new Size(101, 38), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(17, 38, 63), ForeColor = Color.White, DialogResult = DialogResult.No };
                 secondary.FlatAppearance.BorderColor = Color.FromArgb(45, 83, 123);
                 dialog.Controls.Add(secondary);
                 dialog.CancelButton = secondary;
             }
             else dialog.CancelButton = primary;
             dialog.AcceptButton = primary;
+            dialog.Shown += delegate { using (GraphicsPath path = GraphicsUtil.RoundedRectangle(new Rectangle(0, 0, dialog.Width, dialog.Height), 12)) dialog.Region = new Region(path); };
             return dialog.ShowDialog(owner) == DialogResult.Yes;
         }
     }
+
 }
 
 internal sealed class BrandPanel : Panel
@@ -902,6 +1110,52 @@ internal sealed class SmoothButton : Button
     {
         if (disposing) timer.Dispose();
         base.Dispose(disposing);
+    }
+}
+
+internal sealed class ThemeToggle : Control
+{
+    private bool isChecked;
+
+    public ThemeToggle()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        SetStyle(ControlStyles.Selectable, true);
+        Cursor = Cursors.Hand;
+        TabStop = true;
+    }
+
+    public bool Checked
+    {
+        get { return isChecked; }
+        set { if (isChecked == value) return; isChecked = value; Invalidate(); }
+    }
+
+    protected override void OnClick(EventArgs e) { Checked = !Checked; base.OnClick(e); }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Space) { Checked = !Checked; e.Handled = true; }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        Rectangle track = new Rectangle(1, 3, 35, 18);
+        using (GraphicsPath path = GraphicsUtil.RoundedRectangle(track, 9))
+        using (SolidBrush fill = new SolidBrush(Checked ? Color.FromArgb(33, 137, 232) : Color.FromArgb(34, 52, 72)))
+        using (Pen border = new Pen(Checked ? Color.FromArgb(79, 178, 255) : Color.FromArgb(65, 89, 113)))
+        {
+            e.Graphics.FillPath(fill, path);
+            e.Graphics.DrawPath(border, path);
+        }
+        int knobX = Checked ? 20 : 4;
+        using (SolidBrush knob = new SolidBrush(Color.FromArgb(240, 247, 255)))
+            e.Graphics.FillEllipse(knob, knobX, 6, 12, 12);
+        Rectangle textRect = new Rectangle(47, 0, Math.Max(0, Width - 48), Height);
+        TextRenderer.DrawText(e.Graphics, Text, Font, textRect, Enabled ? ForeColor : Color.FromArgb(104, 121, 139), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        if (Focused) ControlPaint.DrawFocusRectangle(e.Graphics, textRect);
     }
 }
 
