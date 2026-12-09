@@ -57,7 +57,7 @@ internal static class PackageInstaller
             {
                 string installer = Path.Combine(temporaryDirectory, "windowsdesktop-runtime-win-x64.exe");
                 DownloadMicrosoftInstaller(DotnetDesktopRuntimeUrl, installer, "Baixando .NET 8 Desktop Runtime", report);
-                VerifyMicrosoftSignature(installer);
+                VerifyMicrosoftSignature(installer, ".NET 8 Desktop Runtime");
                 report("Instalando .NET 8 Desktop Runtime… Se o Windows pedir, aprove a janela de segurança.", 15);
                 RunMicrosoftInstaller(installer, "/install /quiet /norestart", true);
                 if (!HasDesktopRuntime()) throw new InvalidOperationException("O .NET 8 Desktop Runtime não foi detectado após a instalação.");
@@ -67,7 +67,7 @@ internal static class PackageInstaller
             {
                 string installer = Path.Combine(temporaryDirectory, "MicrosoftEdgeWebView2Setup.exe");
                 DownloadMicrosoftInstaller(WebView2BootstrapperUrl, installer, "Baixando Microsoft Edge WebView2", report);
-                VerifyMicrosoftSignature(installer);
+                VerifyMicrosoftSignature(installer, "Microsoft Edge WebView2");
                 report("Instalando Microsoft Edge WebView2…", 32);
                 RunMicrosoftInstaller(installer, "/silent /install", false);
                 if (!HasWebView2Runtime()) throw new InvalidOperationException("O Microsoft Edge WebView2 não foi detectado após a instalação.");
@@ -110,17 +110,24 @@ internal static class PackageInstaller
             throw new InvalidDataException("O download do componente da Microsoft ficou incompleto.");
     }
 
-    private static void VerifyMicrosoftSignature(string path)
+    private static void VerifyMicrosoftSignature(string path, string componentName)
     {
         using (X509Certificate2 certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(path)))
         {
             string publisher = certificate.GetNameInfo(X509NameType.SimpleName, false);
-            if (publisher.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) < 0 || !IsAuthenticodeTrusted(path))
-                throw new InvalidDataException("A assinatura digital do instalador baixado não pôde ser validada como sendo da Microsoft. Nenhum arquivo foi executado.");
+            bool signerIsMicrosoft = publisher.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0;
+            int trustStatus = IsAuthenticodeTrusted(path);
+            if (!signerIsMicrosoft || trustStatus != 0)
+            {
+                string result = signerIsMicrosoft
+                    ? $"O Windows não conseguiu validar a cadeia de confiança (0x{trustStatus:X8})."
+                    : $"O arquivo foi assinado por “{publisher}”, não pela Microsoft.";
+                throw new InvalidDataException($"Não foi possível confirmar a autenticidade do instalador de {componentName}. {result} Nenhum arquivo foi executado. O Neura tentará novamente se você reiniciar a instalação.");
+            }
         }
     }
 
-    private static bool IsAuthenticodeTrusted(string path)
+    private static int IsAuthenticodeTrusted(string path)
     {
         Guid action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
         WinTrustFileInfo file = new WinTrustFileInfo { cbStruct = (uint)Marshal.SizeOf(typeof(WinTrustFileInfo)), pcwszFilePath = Path.GetFullPath(path) };
@@ -134,9 +141,15 @@ internal static class PackageInstaller
                 dwUIChoice = 2,
                 dwUnionChoice = 1,
                 pFile = filePointer,
-                dwStateAction = 0
+                dwStateAction = 1 // WTD_STATEACTION_VERIFY
             };
-            return WinVerifyTrust(IntPtr.Zero, ref action, ref data) == 0;
+            int status = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+            if (data.hWVTStateData != IntPtr.Zero)
+            {
+                data.dwStateAction = 2; // WTD_STATEACTION_CLOSE
+                _ = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+            }
+            return status;
         }
         finally
         {

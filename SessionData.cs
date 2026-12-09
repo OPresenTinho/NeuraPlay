@@ -30,6 +30,7 @@ internal sealed class SavedTab
 {
     public string Url { get; set; } = "";
     public string Title { get; set; } = "Nova aba";
+    public bool KeepActive { get; set; }
 }
 
 internal sealed class FavoriteEntry
@@ -105,6 +106,7 @@ internal sealed class BrowserTab
     public required TextBlock TitleBlock { get; set; }
     public Button? AudioButton { get; set; }
     public Border? ProfileBadge { get; set; }
+    public TextBlock? KeepActiveIndicator { get; set; }
     public required MainWindow OwnerWindow { get; set; }
     public required BrowserProfile Profile { get; init; }
     public required BrowserProfileRuntime ProfileRuntime { get; init; }
@@ -126,6 +128,7 @@ internal sealed class BrowserTab
     public string? PrivateUserDataPath { get; set; }
     public CoreWebView2Environment? PrivateEnvironment { get; set; }
     public bool IsPrivate { get; init; }
+    public bool KeepActive { get; set; }
     public bool IsPopupTargetPending { get; set; }
     public bool IsClosed { get; set; }
     public bool IsStartPage => string.IsNullOrWhiteSpace(Url) || Url is "about:ultra-start" or "about:neura-home";

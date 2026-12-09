@@ -89,6 +89,7 @@ public partial class MainWindow
               <section class="card"><div class="cardhead"><span class="icon">▣</span><div><h2>Sessão e backup</h2><p>Salve abas e faça uma cópia criptografada.</p></div></div><div class="stack"><button class="action" onclick="act('settings:session')">Salvar sessão agora</button><button class="action" onclick="act('settings:export')">Exportar backup criptografado</button><button class="action" onclick="act('settings:restore')">Restaurar backup</button></div><p class="note">A sessão também é salva automaticamente. O backup do cofre não inclui cookies nem sessões de sites.</p></section>
               <section class="card"><div class="cardhead"><span class="icon">🧩</span><div><h2>Extensões</h2><p>Instaladas no perfil {{{profileName}}}.</p></div></div><button class="action" onclick="act('settings:extensions')">Abrir gerenciador de extensões</button><p class="note">Extensões compatíveis executam automaticamente quando ativadas. O suporte a janelas de ação depende do WebView2 e pode variar.</p></section>
               <section class="card"><div class="cardhead"><span class="icon">↻</span><div><h2>Atualizações</h2><p>O Neura verifica atualizações ao iniciar.</p></div></div><p class="update">{{{updateStatus}}}</p><button class="action" onclick="act('settings:updates')">Verificar agora</button></section>
+              <section class="card"><div class="cardhead"><span class="icon">🌐</span><div><h2>Navegador padrão</h2><p>Escolha o Neura Play para abrir links.</p></div></div><button class="action" onclick="act('settings:default-browser')">Definir como padrão</button><p class="note">O Windows abrirá as Configurações para você confirmar a escolha. O Neura não altera o padrão sem sua autorização.</p></section>
               <section class="card"><div class="cardhead"><span class="icon">ⓘ</span><div><h2>Sobre o Neura Play</h2><p>Motor de navegação Microsoft Edge WebView2.</p></div></div><button class="action" onclick="act('settings:about')">Ver versão e informações</button></section>
             </div><p class="footer"><b>Dica:</b> use o botão de peça de quebra-cabeça ao lado do endereço para abrir o gerenciador de extensões a qualquer momento.</p></main>
             <script>const token='{{{messageToken}}}';function act(command){try{window.chrome.webview.postMessage(JSON.stringify({token,command}))}catch{}}</script></body></html>
@@ -165,6 +166,10 @@ public partial class MainWindow
                     break;
                 case "settings:updates":
                     await CheckForUpdatesAsync(force: true);
+                    break;
+                case "settings:default-browser":
+                    DefaultBrowserRegistration.RegisterAndOpenSettings();
+                    StatusText.Text = "Confirme o Neura Play nas Configurações do Windows";
                     break;
                 case "settings:about":
                     About_Click(this, new RoutedEventArgs());

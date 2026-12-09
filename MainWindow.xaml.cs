@@ -116,7 +116,7 @@ public partial class MainWindow : Window
     private string _searchEngine { get => _profileRuntime?.SearchEngine ?? _localSearchEngine; set { if (_profileRuntime is null) _localSearchEngine = value; else _profileRuntime.SearchEngine = value; } }
 
     public MainWindow()
-        : this(null, restoreSession: true, transferSource: null, transferredTab: null)
+        : this(null, restoreSession: true, transferSource: null, transferredTab: null, initialUrl: DefaultBrowserRegistration.GetStartupUrl())
     {
     }
 
@@ -278,7 +278,7 @@ public partial class MainWindow : Window
                         activeProfileTabIndex = _tabs.Count + Math.Clamp(profileSession.ActiveTabIndex, 0, profileSession.Tabs.Count - 1);
                     foreach (var savedTab in profileSession.Tabs)
                     {
-                        CreateTab(NormalizeSessionUrl(savedTab.Url), savedTab.Title, select: false, profile: profile, runtime: runtime);
+                        CreateTab(NormalizeSessionUrl(savedTab.Url), savedTab.Title, select: false, profile: profile, runtime: runtime, keepActive: savedTab.KeepActive);
                         if (++restoredTabs % 16 == 0)
                             await Dispatcher.Yield(DispatcherPriority.Background);
                     }
@@ -294,6 +294,8 @@ public partial class MainWindow : Window
                 var startTitle = startUrl == StartPageUrl ? "Nova aba" : GetAddressTitle(startUrl);
                 CreateTab(startUrl, startTitle, select: false, isPrivate: _startupIsPrivate, profile: _activeBrowserProfile, runtime: _profileRuntime);
             }
+            else if (!string.IsNullOrWhiteSpace(_startupUrl) && _pendingTransferredTab is null)
+                CreateTab(NormalizeSavedAddress(_startupUrl), GetAddressTitle(_startupUrl), select: true, profile: _activeBrowserProfile, runtime: _profileRuntime);
 
             if (_tabs.Count > 0 && Tabs.SelectedIndex < 0)
                 Tabs.SelectedIndex = 0;
@@ -314,6 +316,12 @@ public partial class MainWindow : Window
                 await EnsureProfileVaultLoadedAsync(activeTab);
                 ShowTab(activeTab);
                 await EnsureTabLoadedAsync(activeTab);
+                foreach (var keepActiveTab in _tabs.Where(candidate => candidate.KeepActive && !ReferenceEquals(candidate, activeTab)).ToList())
+                {
+                    SyncBrowserSurfaceLayers(activeTab);
+                    await EnsureTabLoadedAsync(keepActiveTab);
+                    await Dispatcher.Yield(DispatcherPriority.Background);
+                }
             }
 
             if (_pendingTransferredTab is { } transferredTab && _transferSource is { } sourceWindow)
@@ -831,7 +839,7 @@ public partial class MainWindow : Window
 
         if (!HasOtherWindowForProfile(profile.Id))
             foreach (var savedTab in session.Tabs)
-                CreateTab(NormalizeSessionUrl(savedTab.Url), savedTab.Title, select: false, profile: profile, runtime: _profileRuntime);
+                CreateTab(NormalizeSessionUrl(savedTab.Url), savedTab.Title, select: false, profile: profile, runtime: _profileRuntime, keepActive: savedTab.KeepActive);
         if (_tabs.Count == 0)
             CreateTab(StartPageUrl, "Nova aba", select: false, profile: profile, runtime: _profileRuntime);
 
@@ -852,6 +860,12 @@ public partial class MainWindow : Window
             await EnsureProfileVaultLoadedAsync(activeTab);
             ShowTab(activeTab);
             await EnsureTabLoadedAsync(activeTab);
+            foreach (var keepActiveTab in _tabs.Where(candidate => candidate.KeepActive && !ReferenceEquals(candidate, activeTab)).ToList())
+            {
+                SyncBrowserSurfaceLayers(activeTab);
+                await EnsureTabLoadedAsync(keepActiveTab);
+                await Dispatcher.Yield(DispatcherPriority.Background);
+            }
         }
         if (_gamerMode)
             ApplyGamerPriority();
@@ -859,7 +873,7 @@ public partial class MainWindow : Window
         RequestSave();
     }
 
-    private BrowserTab CreateTab(string url, string title, bool select, bool isPrivate = false, BrowserProfile? profile = null, BrowserProfileRuntime? runtime = null, string? extensionId = null)
+    private BrowserTab CreateTab(string url, string title, bool select, bool isPrivate = false, BrowserProfile? profile = null, BrowserProfileRuntime? runtime = null, string? extensionId = null, bool keepActive = false)
     {
         profile ??= _activeBrowserProfile;
         runtime ??= _profileRuntime ?? BrowserProfileRuntimeStore.GetOrCreate(profile.Id, new SessionData());
@@ -883,6 +897,7 @@ public partial class MainWindow : Window
             Url = string.IsNullOrWhiteSpace(url) ? StartPageUrl : url,
             Title = string.IsNullOrWhiteSpace(title) ? "Nova aba" : title,
             IsPrivate = isPrivate,
+            KeepActive = keepActive && !isPrivate,
             ExtensionId = extensionId
         };
         tab.Item = CreateTabItem(tab);
@@ -952,10 +967,34 @@ public partial class MainWindow : Window
         };
         tab.AudioButton.Click += (_, _) => ToggleTabMute(tab);
         header.Children.Add(tab.TitleBlock);
+        tab.KeepActiveIndicator = new TextBlock
+        {
+            Text = "●",
+            FontSize = 8,
+            Foreground = new SolidColorBrush(Color.FromRgb(77, 205, 255)),
+            Margin = new Thickness(5, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = tab.KeepActive ? Visibility.Visible : Visibility.Collapsed,
+            ToolTip = "Esta guia fica ativa em segundo plano"
+        };
+        header.Children.Add(tab.KeepActiveIndicator);
         header.Children.Add(tab.AudioButton);
         header.Children.Add(closeButton);
 
         var item = new TabItem { Header = header, Tag = tab, MinWidth = 82, MaxWidth = 240, Width = 240 };
+        var tabMenu = CreateNeuraMenu(item, PlacementMode.MousePoint);
+        var keepActiveMenuItem = new MenuItem
+        {
+            Header = "Manter guia sempre ativa",
+            IsCheckable = true,
+            IsChecked = tab.KeepActive,
+            ToolTip = "Mantém esta página carregada em segundo plano; pode usar mais memória e bateria."
+        };
+        keepActiveMenuItem.Click += async (_, _) => await SetTabKeepActiveAsync(tab, keepActiveMenuItem.IsChecked);
+        tabMenu.Items.Add(keepActiveMenuItem);
+        tabMenu.Items.Add(new Separator());
+        AddContextAction(tabMenu, "Fechar guia", () => CloseTab(tab));
+        item.ContextMenu = tabMenu;
         closeButton.Click += (_, _) => CloseTab(tab);
         return item;
     }
@@ -1269,7 +1308,7 @@ public partial class MainWindow : Window
 
         if (!tab.IsPrivate && !tab.IsExtensionPage && (IsWebAddress(tab.Url) || tab.IsInternalPage))
         {
-            _closedTabs.Insert(0, new ClosedTabSnapshot(tab.Url, tab.Title, tab.Profile, tab.ProfileRuntime));
+            _closedTabs.Insert(0, new ClosedTabSnapshot(tab.Url, tab.Title, tab.Profile, tab.ProfileRuntime, tab.KeepActive));
             if (_closedTabs.Count > 20)
                 _closedTabs.RemoveAt(_closedTabs.Count - 1);
             if (_reopenClosedMenuItem is not null)
@@ -1289,6 +1328,8 @@ public partial class MainWindow : Window
         {
             Tabs.SelectedIndex = Math.Clamp(index - 1, 0, _tabs.Count - 1);
         }
+        if (Tabs.SelectedItem is TabItem selectedItem && selectedItem.Tag is BrowserTab activeTab)
+            SyncBrowserSurfaceLayers(activeTab);
         RequestSave();
         if (tab.IsPrivate && !_tabs.Any(item => item.IsPrivate))
             _ = EndPrivateSessionAsync(tab);
@@ -1310,8 +1351,7 @@ public partial class MainWindow : Window
 
     private void ShowTab(BrowserTab tab)
     {
-        BrowserSurface.Children.Clear();
-        BrowserSurface.Children.Add(tab.Surface);
+        SyncBrowserSurfaceLayers(tab);
         UpdateAddressBar(tab);
         var displayTitle = tab.IsHistoryPage ? "Histórico" : tab.IsFavoritesPage ? "Favoritos" : tab.IsSettingsPage ? "Configurações" : tab.IsHelpPage ? "Ajuda" : tab.IsStartPage ? "Painel Neura Play" : tab.Title;
         var modePrefix = tab.IsPrivate ? "Anônima · " : "";
@@ -1320,6 +1360,62 @@ public partial class MainWindow : Window
         UpdateFavoriteButton(tab);
         UpdatePasswordFillButton();
         UpdateSiteAdBlockButton();
+    }
+
+    private void SyncBrowserSurfaceLayers(BrowserTab activeTab)
+    {
+        var visibleSurfaces = _tabs
+            .Where(candidate => !candidate.IsClosed && (ReferenceEquals(candidate, activeTab) || candidate.KeepActive))
+            .Select(candidate => candidate.Surface)
+            .ToHashSet();
+
+        foreach (var child in BrowserSurface.Children.Cast<UIElement>().ToList())
+            if (child is not Grid surface || !visibleSurfaces.Contains(surface))
+                BrowserSurface.Children.Remove(child);
+
+        foreach (var candidate in _tabs.Where(candidate => visibleSurfaces.Contains(candidate.Surface)))
+        {
+            if (!BrowserSurface.Children.Contains(candidate.Surface))
+                BrowserSurface.Children.Add(candidate.Surface);
+            var isActive = ReferenceEquals(candidate, activeTab);
+            // Keep opted-in WebViews visible to the WebView2 controller. The active
+            // surface is layered above them, so background pages stay out of sight
+            // without being collapsed or made transparent to the rendering host.
+            candidate.Surface.Opacity = 1;
+            candidate.Surface.IsHitTestVisible = isActive;
+            Panel.SetZIndex(candidate.Surface, isActive ? 100 : 0);
+            if (candidate.KeepActive && candidate.WebView?.CoreWebView2 is { IsSuspended: true } core)
+            {
+                try { core.Resume(); }
+                catch (InvalidOperationException) { }
+                catch (System.Runtime.InteropServices.COMException) { }
+            }
+        }
+    }
+
+    private async Task SetTabKeepActiveAsync(BrowserTab tab, bool keepActive)
+    {
+        if (tab.IsClosed)
+            return;
+
+        tab.KeepActive = keepActive;
+        if (tab.KeepActiveIndicator is not null)
+            tab.KeepActiveIndicator.Visibility = keepActive ? Visibility.Visible : Visibility.Collapsed;
+        if (tab.Item.ContextMenu?.Items.OfType<MenuItem>().FirstOrDefault() is { } menuItem)
+            menuItem.IsChecked = keepActive;
+
+        var activeTab = (Tabs.SelectedItem as TabItem)?.Tag as BrowserTab ?? tab;
+        SyncBrowserSurfaceLayers(activeTab);
+        if (keepActive)
+        {
+            StatusText.Text = "Guia marcada para continuar ativa em segundo plano";
+            await EnsureTabLoadedAsync(tab);
+            SyncBrowserSurfaceLayers(activeTab);
+        }
+        else if (!ReferenceEquals(tab, activeTab))
+            StatusText.Text = "A guia pode ser otimizada enquanto estiver em segundo plano";
+
+        RequestSave();
     }
 
     private Task EnsureTabLoadedAsync(BrowserTab tab, bool deferInitialNavigation = false)
@@ -1343,6 +1439,11 @@ public partial class MainWindow : Window
         tab.WebView = view;
         tab.Surface.Children.Clear();
         tab.Surface.Children.Add(view);
+        if (tab.KeepActive)
+        {
+            var activeTab = (Tabs.SelectedItem as TabItem)?.Tag as BrowserTab ?? tab;
+            SyncBrowserSurfaceLayers(activeTab);
+        }
         try
         {
             var useSharedGoogleProfile = ShouldUseSharedGoogleProfile(tab, tab.Url);
@@ -2355,7 +2456,7 @@ public partial class MainWindow : Window
         _closedTabs.RemoveAt(0);
         if (_reopenClosedMenuItem is not null)
             _reopenClosedMenuItem.IsEnabled = _closedTabs.Count > 0;
-        CreateTab(NormalizeSessionUrl(closed.Url), closed.Title, select: true, profile: closed.Profile, runtime: closed.Runtime);
+        CreateTab(NormalizeSessionUrl(closed.Url), closed.Title, select: true, profile: closed.Profile, runtime: closed.Runtime, keepActive: closed.KeepActive);
         StatusText.Text = $"Aba reaberta: {closed.Title}";
     }
 
@@ -4792,7 +4893,7 @@ public partial class MainWindow : Window
         public CoreWebView2BrowserExtension? Extension { get; set; }
     }
 
-    private sealed record ClosedTabSnapshot(string Url, string Title, BrowserProfile Profile, BrowserProfileRuntime Runtime);
+    private sealed record ClosedTabSnapshot(string Url, string Title, BrowserProfile Profile, BrowserProfileRuntime Runtime, bool KeepActive);
 
     private sealed class DownloadEntry
     {
@@ -4983,7 +5084,8 @@ public partial class MainWindow : Window
                 var savedTabs = profileTabList.Select(tab => new SavedTab
                 {
                     Url = tab.IsStartPage || tab.IsExtensionPage ? "" : tab.Url,
-                    Title = tab.IsExtensionPage ? "Nova aba" : tab.Title
+                    Title = tab.IsExtensionPage ? "Nova aba" : tab.Title,
+                    KeepActive = tab.KeepActive
                 }).ToList();
                 var selectedTab = windows.Select(window => (window.Tabs.SelectedItem as TabItem)?.Tag as BrowserTab)
                     .FirstOrDefault(tab => tab is not null && tab.Profile.Id.Equals(profileTabs.Key, StringComparison.OrdinalIgnoreCase));
