@@ -33,11 +33,13 @@ O Neura Play não entra na conta Google nem se conecta à API do Drive. O botão
 
 O backup inclui favoritos e senhas guardados no Cofre Neura. Não inclui cookies, senhas nativas do WebView2, contas conectadas a sites, histórico, abas abertas nem outros dados do perfil. Esses outros dados continuam locais neste PC.
 
+Em **Configurações > Conta Google entre perfis**, um perfil pode optar por abrir páginas Google usando o armazenamento WebView2 do perfil **Padrão**. Assim, a lista de contas e os dados dos serviços Google são os mesmos; os demais sites continuam usando o armazenamento separado de cada perfil. O salvamento nativo de senhas fica desligado nas páginas Google compartilhadas, e o Cofre Neura continua separado. Esse recurso é local neste PC, não sincroniza com a nuvem, e fluxos de login que saem do Google para outro site podem pedir uma nova autenticação.
+
 O arquivo usa AES-256-GCM com chave derivada da senha mestra por PBKDF2-HMAC-SHA256 e salt aleatório. **A senha mestra não pode ser recuperada.** Guarde-a separadamente; quem tiver o arquivo e a senha poderá abrir o backup. O arquivo já sai criptografado do Neura Play antes de você enviá-lo ao Drive.
 
 ## Senhas e importação do Chrome
 
-O **Cofre Neura** guarda senhas adicionadas manualmente ou importadas e permite sugerir o preenchimento em páginas HTTPS. O salvamento nativo de senha do WebView2 continua no perfil local e não é transferido ao cofre. Cookies, contas conectadas e sessões de sites também permanecem locais.
+O **Cofre Neura** guarda senhas adicionadas manualmente ou importadas e permite sugerir o preenchimento em páginas HTTPS. O salvamento nativo de senha do WebView2 continua no perfil local e não é transferido ao cofre. Cookies e sessões de sites permanecem locais, exceto quando o compartilhamento Google entre perfis é ativado explicitamente.
 
 Para importar: no Chrome, exporte as senhas em CSV; no Neura Play, escolha **Importar Chrome CSV** e selecione esse arquivo. O CSV contém senhas em texto legível. O Neura Play avisa antes de importar, não apaga o arquivo original e recomenda que você o exclua manualmente logo depois.
 

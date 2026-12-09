@@ -15,6 +15,7 @@ internal sealed class SessionData
     public bool AdBlockEnabled { get; set; } = true;
     public List<string> AdBlockAllowedSites { get; set; } = [];
     public bool PasswordAutosaveEnabled { get; set; } = true;
+    public bool ShareGoogleSession { get; set; }
     public bool ShowFavoritesBar { get; set; } = true;
     public string SearchEngine { get; set; } = "Google";
     public List<SavedTab> Tabs { get; set; } = [];
@@ -102,6 +103,7 @@ internal sealed class BrowserTab
     public required MainWindow OwnerWindow { get; set; }
     public required BrowserProfile Profile { get; init; }
     public required BrowserProfileRuntime ProfileRuntime { get; init; }
+    public bool UsesSharedGoogleProfile { get; set; }
     public required string Url { get; set; }
     public string Title { get; set; } = "Nova aba";
     public WebView2? WebView { get; set; }

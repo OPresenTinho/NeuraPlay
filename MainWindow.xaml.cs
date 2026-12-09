@@ -197,6 +197,11 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(_dataDirectory);
+            try { File.Delete(Path.Combine(_dataDirectory, "google-session.shared.dpapi")); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Debug.WriteLine($"Não foi possível remover a cópia antiga de cookies Google: {ex.Message}");
+            }
             CleanupStalePrivateProfiles();
             _browserProfiles = BrowserProfileStore.Load(_profilesPath);
             var activeProfileId = File.Exists(_activeProfilePath) ? File.ReadAllText(_activeProfilePath).Trim() : "default";
@@ -1098,7 +1103,15 @@ public partial class MainWindow : Window
         tab.Surface.Children.Add(view);
         try
         {
-            var environment = tab.IsPrivate ? await EnsurePrivateEnvironmentAsync(tab) : await GetProfileEnvironmentAsync(tab.ProfileRuntime);
+            var useSharedGoogleProfile = ShouldUseSharedGoogleProfile(tab, tab.Url);
+            tab.UsesSharedGoogleProfile = useSharedGoogleProfile;
+            CoreWebView2Environment environment;
+            if (tab.IsPrivate)
+                environment = await EnsurePrivateEnvironmentAsync(tab);
+            else if (useSharedGoogleProfile)
+                environment = await GetProfileEnvironmentAsync(await GetProfileRuntimeAsync(new BrowserProfile()));
+            else
+                environment = await GetProfileEnvironmentAsync(tab.ProfileRuntime);
             if (tab.IsClosed)
             {
                 if (tab.IsPrivate && !_tabs.Any(item => item.IsPrivate))
@@ -1115,6 +1128,13 @@ public partial class MainWindow : Window
             view.CoreWebView2.Settings.IsWebMessageEnabled = true;
             view.CoreWebView2.Settings.IsPasswordAutosaveEnabled = !tab.IsPrivate && tab.ProfileRuntime.PasswordAutosaveEnabled;
             view.CoreWebView2.Settings.IsGeneralAutofillEnabled = !tab.IsPrivate;
+            if (useSharedGoogleProfile)
+            {
+                // Password storage belongs to a WebView2 profile. Keep the Google
+                // environment from becoming a cross-profile password store.
+                view.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
+                view.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
+            }
             // WebView2 requires WebResourceRequested filters/handlers to be attached after
             // assigning a CoreWebView2 as NewWindow. The popup handler configures them afterward.
             if (!tab.IsPopupTargetPending && !tab.IsExtensionPage)
@@ -1198,6 +1218,15 @@ public partial class MainWindow : Window
         }
         else if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "file")
         {
+            var shouldUseSharedGoogleProfile = ShouldUseSharedGoogleProfile(tab, args.Uri);
+            if (!tab.IsPrivate && tab.OpenerTab is null && shouldUseSharedGoogleProfile != tab.UsesSharedGoogleProfile)
+            {
+                args.Cancel = true;
+                tab.Url = uri.AbsoluteUri;
+                _ = Dispatcher.BeginInvoke(new Action(() => _ = RecreateTabForGoogleProfileAsync(tab, uri.AbsoluteUri)));
+                return;
+            }
+
             tab.ExtensionId = null;
             if (uri.Scheme == Uri.UriSchemeFile)
             {
@@ -1368,7 +1397,7 @@ public partial class MainWindow : Window
             StatusText.Text = "O Cofre de senhas fica indisponível em guias anônimas";
             return;
         }
-        var origin = GetHttpsOrigin(tab.WebView?.CoreWebView2.Source ?? tab.Url);
+        var origin = GetHttpsOrigin(tab.WebView?.CoreWebView2?.Source ?? tab.Url);
         if (origin is null)
         {
             StatusText.Text = "O Cofre só preenche senhas em sites HTTPS";
@@ -1472,7 +1501,7 @@ public partial class MainWindow : Window
             PasswordFillButton.ToolTip = "Cofre de senhas indisponível em guia anônima";
             return;
         }
-        var origin = GetHttpsOrigin(tab?.WebView?.CoreWebView2.Source ?? tab?.Url);
+        var origin = GetHttpsOrigin(tab?.WebView?.CoreWebView2?.Source ?? tab?.Url);
         if (origin is null)
         {
             PasswordFillButton.IsEnabled = false;
@@ -2487,7 +2516,7 @@ public partial class MainWindow : Window
 
     private string? GetSiteAdBlockAddress(BrowserTab tab) => tab.IsSettingsPage
         ? tab.SettingsReturnUrl
-        : tab.WebView?.CoreWebView2.Source ?? tab.Url;
+        : tab.WebView?.CoreWebView2?.Source ?? tab.Url;
 
     private async Task ToggleSiteAdBlockForTabAsync(BrowserTab tab, string? address)
     {
@@ -2689,7 +2718,7 @@ public partial class MainWindow : Window
 
     private string GetWebViewDataPath(BrowserTab tab) => tab.IsPrivate
         ? tab.PrivateUserDataPath ?? throw new InvalidOperationException("O perfil temporário ainda não foi criado.")
-        : Path.Combine(GetProfileDataDirectory(tab.Profile.Id), "Profile");
+        : Path.Combine(GetProfileDataDirectory(tab.UsesSharedGoogleProfile ? "default" : tab.Profile.Id), "Profile");
 
     private async Task<CoreWebView2Environment> EnsurePrivateEnvironmentAsync(BrowserTab tab)
     {
@@ -2847,6 +2876,58 @@ public partial class MainWindow : Window
     {
         var dataPath = Path.Combine(GetProfileDataDirectory(runtime.ProfileId), "Profile");
         return runtime.EnsureEnvironmentAsync(() => CreateBrowserEnvironmentAsync(dataPath));
+    }
+
+    private static bool ShouldUseSharedGoogleProfile(BrowserTab tab, string? address) =>
+        !tab.IsPrivate && tab.Profile.Id != "default" && tab.ProfileRuntime.ShareGoogleSession &&
+        tab.OpenerTab is null && GoogleSessionSharing.IsGoogleAccountPage(address);
+
+    private async Task RecreateTabForGoogleProfileAsync(BrowserTab tab, string address)
+    {
+        if (tab.IsClosed)
+            return;
+
+        var useShared = ShouldUseSharedGoogleProfile(tab, address);
+        if (useShared == tab.UsesSharedGoogleProfile)
+            return;
+
+        try
+        {
+            tab.Url = address;
+            tab.Title = GetAddressTitle(address);
+            tab.TitleBlock.Text = tab.Title;
+            tab.Item.ToolTip = tab.Title;
+            DisposeTabWebView(tab);
+            await EnsureTabLoadedAsync(tab);
+            if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+                StatusText.Text = useShared
+                    ? "Google aberto com as contas do perfil Padrão"
+                    : "Site aberto com os dados isolados deste perfil";
+            RequestSave();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Debug.WriteLine($"Falha ao alternar o perfil de dados Google: {ex}");
+            ShowTabPlaceholder(tab, "Não foi possível trocar o armazenamento desta página. Tente recarregar a aba.", showRetry: true);
+            if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+                StatusText.Text = "Não foi possível abrir esta página Google com o perfil compartilhado";
+        }
+    }
+
+    private async Task ReconcileGoogleProfileRoutesAsync(string profileId)
+    {
+        var tabs = Application.Current.Windows.OfType<MainWindow>()
+            .SelectMany(window => window._tabs)
+            .Where(tab => !tab.IsClosed && !tab.IsPrivate &&
+                string.Equals(tab.Profile.Id, profileId, StringComparison.OrdinalIgnoreCase) && IsWebAddress(tab.Url))
+            .ToList();
+
+        foreach (var tab in tabs)
+        {
+            var shouldUseShared = ShouldUseSharedGoogleProfile(tab, tab.Url);
+            if (shouldUseShared != tab.UsesSharedGoogleProfile)
+                await tab.OwnerWindow.RecreateTabForGoogleProfileAsync(tab, tab.Url);
+        }
     }
 
     private bool HasOtherWindowForProfile(string profileId) =>
@@ -4127,6 +4208,7 @@ public partial class MainWindow : Window
                     AdBlockEnabled = runtime.AdBlockEnabled,
                     AdBlockAllowedSites = runtime.AdBlockAllowedSites.Order(StringComparer.OrdinalIgnoreCase).ToList(),
                     PasswordAutosaveEnabled = runtime.PasswordAutosaveEnabled,
+                    ShareGoogleSession = runtime.ShareGoogleSession,
                     ShowFavoritesBar = runtime.ShowFavoritesBar,
                     SearchEngine = runtime.SearchEngine,
                     Favorites = runtime.Favorites.ToList(),

@@ -53,6 +53,7 @@ public partial class MainWindow
         var updateStatus = WebUtility.HtmlEncode(UpdateStatusLabel?.Text ?? "Verificação automática ao iniciar");
         var messageToken = tab.SettingsMessageToken ??= Guid.NewGuid().ToString("N");
         var passwordState = runtime.PasswordAutosaveEnabled ? "Ligado" : "Desligado";
+        var googleSessionState = runtime.ShareGoogleSession ? "Ligado" : "Desligado";
         var gamerState = runtime.GamerMode ? "Ligado" : "Desligado";
         var adBlockState = runtime.AdBlockEnabled ? "Ligado" : "Desligado";
         var passwordAction = runtime.PasswordAutosaveEnabled ? "Desativar" : "Ativar";
@@ -84,6 +85,7 @@ public partial class MainWindow
               <section class="card"><div class="cardhead"><span class="icon">⛨</span><div><h2>Privacidade</h2><p>Bloqueio de anúncios e exceções por site.</p></div><span class="pill {{{(runtime.AdBlockEnabled ? "on" : "off")}}}">{{{adBlockState}}}</span></div><button class="action" onclick="act('settings:ads')">{{{adBlockAction}}} bloqueador de anúncios</button><p class="note">Listas de filtro bloqueiam muitos anúncios, mas alguns anúncios integrados ao site e vídeos de recompensa podem passar ou ser afetados.</p></section>
               {{{siteCard}}}
               <section class="card"><div class="cardhead"><span class="icon">🔐</span><div><h2>Senhas e cofre</h2><p>Dados separados por perfil e armazenados neste PC.</p></div><span class="pill {{{(runtime.PasswordAutosaveEnabled ? "on" : "off")}}}">{{{passwordState}}}</span></div><div class="stack"><button class="action" onclick="act('settings:passwords')">{{{passwordAction}}} pergunta para salvar senhas</button><button class="action" onclick="act('settings:vault')">Abrir Cofre Neura</button><button class="action" onclick="act('settings:import')">Importar senhas do Chrome (CSV)</button></div><p class="note">O cofre é protegido pela sua senha mestra. O salvamento do WebView2 fica neste PC e não sincroniza com o Google.</p></section>
+              <section class="card"><div class="cardhead"><span class="icon">G</span><div><h2>Conta Google entre perfis</h2><p>Usa os dados Google do perfil Padrão.</p></div><span class="pill {{{(runtime.ShareGoogleSession ? "on" : "off")}}}">{{{googleSessionState}}}</span></div><button class="action" onclick="act('settings:google-session')">{{{(runtime.ShareGoogleSession ? "Desativar" : "Ativar")}}} compartilhamento neste perfil</button><p class="note">Com a opção ativa, páginas Google neste perfil usam o armazenamento Google do perfil Padrão, incluindo contas e sessões. Outros sites continuam com os dados próprios deste perfil. Senhas e preenchimento automático nativos ficam desligados nas páginas Google compartilhadas; o Cofre Neura continua separado. Pop-ups de login iniciados por outros sites podem continuar isolados.</p></section>
               <section class="card"><div class="cardhead"><span class="icon">▣</span><div><h2>Sessão e backup</h2><p>Salve abas e faça uma cópia criptografada.</p></div></div><div class="stack"><button class="action" onclick="act('settings:session')">Salvar sessão agora</button><button class="action" onclick="act('settings:export')">Exportar backup criptografado</button><button class="action" onclick="act('settings:restore')">Restaurar backup</button></div><p class="note">A sessão também é salva automaticamente. O backup do cofre não inclui cookies nem sessões de sites.</p></section>
               <section class="card"><div class="cardhead"><span class="icon">🧩</span><div><h2>Extensões</h2><p>Instaladas no perfil {{{profileName}}}.</p></div></div><button class="action" onclick="act('settings:extensions')">Abrir gerenciador de extensões</button><p class="note">Extensões compatíveis executam automaticamente quando ativadas. O suporte a janelas de ação depende do WebView2 e pode variar.</p></section>
               <section class="card"><div class="cardhead"><span class="icon">↻</span><div><h2>Atualizações</h2><p>O Neura verifica atualizações ao iniciar.</p></div></div><p class="update">{{{updateStatus}}}</p><button class="action" onclick="act('settings:updates')">Verificar agora</button></section>
@@ -137,6 +139,9 @@ public partial class MainWindow
                 case "settings:passwords":
                     PasswordAutosave_Click(this, new RoutedEventArgs());
                     break;
+                case "settings:google-session":
+                    await ToggleGoogleSessionSharingAsync(tab);
+                    break;
                 case "settings:vault":
                     if (await EnsureVaultUnlockedAsync())
                         ShowVaultWindow();
@@ -186,6 +191,28 @@ public partial class MainWindow
             tab.LastInternalUrl = SettingsPageUrl;
             core.NavigateToString(CreateSettingsPageHtml(tab));
         }
+    }
+
+    private async Task ToggleGoogleSessionSharingAsync(BrowserTab settingsTab)
+    {
+        var runtime = settingsTab.ProfileRuntime;
+        if (!runtime.ShareGoogleSession)
+        {
+            var consent = MessageBox.Show(this,
+                "Ativar o compartilhamento Google neste perfil? Páginas Google usarão as contas, cookies e dados locais Google do perfil Padrão. Os dados de outros sites continuarão separados por perfil. Senhas e preenchimento automático nativos ficam desligados nas páginas Google compartilhadas; o Cofre Neura segue separado. Pop-ups Google abertos por outros sites podem continuar isolados.",
+                "Compartilhar sessão Google", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (consent != MessageBoxResult.Yes)
+                return;
+            runtime.ShareGoogleSession = true;
+        }
+        else
+            runtime.ShareGoogleSession = false;
+
+        RequestSave();
+        StatusText.Text = runtime.ShareGoogleSession
+            ? "Compartilhamento Google ativado; abrindo as páginas Google pelo perfil Padrão"
+            : "Compartilhamento Google desativado neste perfil";
+        await ReconcileGoogleProfileRoutesAsync(runtime.ProfileId);
     }
 
     private void ReturnFromSettings(BrowserTab tab)
