@@ -16,6 +16,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shell;
 using System.Windows.Threading;
 
@@ -27,6 +28,7 @@ public partial class MainWindow : Window
     private const string HistoryPageUrl = "about:neura-history";
     private const string FavoritesPageUrl = "about:neura-favorites";
     private const string SettingsPageUrl = "about:neura-settings";
+    private const string HelpPageUrl = "about:neura-help";
     private const string RuntimeUrl = "https://developer.microsoft.com/microsoft-edge/webview2/";
     private readonly List<BrowserTab> _tabs = [];
     private readonly SemaphoreSlim _localSaveLock = new(1, 1);
@@ -39,6 +41,9 @@ public partial class MainWindow : Window
     private readonly string _profilesPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeuraPlay", "profiles.json");
     private readonly string _activeProfilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NeuraPlay", "active-profile.txt");
     private readonly DispatcherTimer _sessionTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private readonly DispatcherTimer _downloadUiTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private readonly List<ClosedTabSnapshot> _closedTabs = [];
+    private readonly List<DownloadEntry> _downloads = [];
     private readonly Dictionary<int, ProcessPriorityClass> _originalPriorities = [];
     private readonly Dictionary<string, AdBlockProfileState> _adBlockStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PrivateBrowserSession> _privateSessions = new(StringComparer.OrdinalIgnoreCase);
@@ -71,6 +76,14 @@ public partial class MainWindow : Window
     private bool _savePending;
     private bool _closeAfterSave;
     private bool _isCheckingForUpdates;
+    private bool _sidebarCollapsed;
+    private bool _isReorderingTabs;
+    private string? _selectedFavoriteFolder;
+    private Window? _downloadsWindow;
+    private StackPanel? _downloadsRows;
+    private MenuItem? _reopenClosedMenuItem;
+    private bool _tabWidthsUpdatePending;
+    private bool _dragVisualApplied;
     private string _localSearchEngine = "Google";
     private BrowserProfileRuntime? _profileRuntime;
     private string? _requestedProfileId;
@@ -80,8 +93,11 @@ public partial class MainWindow : Window
     private BrowserTab? _pendingTransferredTab;
     private MainWindow? _transferSource;
     private BrowserTab? _dragCandidate;
+    private BrowserTab? _dragSelectedTab;
     private Point _dragStartScreen;
     private bool _dragDetachInProgress;
+    private int _browserRecoveryAttempts;
+    private DateTime _lastBrowserRecoveryUtc;
 
     private SemaphoreSlim _saveLock => _profileRuntime?.SaveLock ?? _localSaveLock;
     private SemaphoreSlim _vaultSaveLock => _profileRuntime?.VaultSaveLock ?? _localVaultSaveLock;
@@ -114,6 +130,13 @@ public partial class MainWindow : Window
         _startupUrl = initialUrl;
         _startupIsPrivate = initialIsPrivate;
         _sessionTimer.Tick += async (_, _) => await SaveSessionAsync();
+        _downloadUiTimer.Tick += (_, _) => UpdateDownloadRows();
+        var tabStripMenu = CreateNeuraMenu(Tabs);
+        AddContextAction(tabStripMenu, "Nova aba", () => CreateTab(StartPageUrl, "Nova aba", select: true));
+        _reopenClosedMenuItem = new MenuItem { Header = "Reabrir aba fechada    Ctrl+Shift+T", Foreground = Brushes.White, IsEnabled = false };
+        _reopenClosedMenuItem.Click += (_, _) => ReopenClosedTab();
+        tabStripMenu.Items.Add(_reopenClosedMenuItem);
+        Tabs.ContextMenu = tabStripMenu;
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -196,6 +219,10 @@ public partial class MainWindow : Window
         _initializing = true;
         try
         {
+            Tabs.ApplyTemplate();
+            if (GetTabHeaderScrollViewer() is { } tabScroller)
+                tabScroller.ScrollChanged += TabHeaderScrollViewer_ScrollChanged;
+            QueueUpdateTabWidths();
             Directory.CreateDirectory(_dataDirectory);
             try { File.Delete(Path.Combine(_dataDirectory, "google-session.shared.dpapi")); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -341,6 +368,9 @@ public partial class MainWindow : Window
         UpdateGamerButton();
         UpdateAdBlockButton();
         UpdatePasswordSaveButton();
+        if (_selectedFavoriteFolder is not null && !runtime.FavoriteFolders.Contains(_selectedFavoriteFolder, StringComparer.OrdinalIgnoreCase))
+            _selectedFavoriteFolder = null;
+        UpdateFavoritesFolderButton();
         RefreshFavoritesBar();
         FavoritesBarContainer.Visibility = runtime.ShowFavoritesBar ? Visibility.Visible : Visibility.Collapsed;
         FavoriteButton.ContextMenu = CreateFavoritesToolbarContextMenu();
@@ -861,6 +891,7 @@ public partial class MainWindow : Window
         Tabs.Items.Add(tab.Item);
         if (select || Tabs.SelectedIndex < 0)
             Tabs.SelectedItem = tab.Item;
+        QueueUpdateTabWidths();
         return tab;
     }
 
@@ -901,15 +932,104 @@ public partial class MainWindow : Window
                     VerticalAlignment = VerticalAlignment.Center
                 }
             };
+            tab.ProfileBadge = badge;
             header.Children.Add(badge);
         }
         tab.TitleBlock.MaxWidth = tab.IsPrivate ? 125 : 105;
+        tab.AudioButton = new Button
+        {
+            Content = "\uE767",
+            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+            FontSize = 12,
+            Padding = new Thickness(3, 1, 3, 1),
+            Margin = new Thickness(3, 0, 0, 0),
+            Background = Brushes.Transparent,
+            Foreground = new SolidColorBrush(Color.FromRgb(104, 198, 255)),
+            BorderThickness = new Thickness(0),
+            Cursor = Cursors.Hand,
+            Focusable = false,
+            Visibility = Visibility.Collapsed
+        };
+        tab.AudioButton.Click += (_, _) => ToggleTabMute(tab);
         header.Children.Add(tab.TitleBlock);
+        header.Children.Add(tab.AudioButton);
         header.Children.Add(closeButton);
 
-        var item = new TabItem { Header = header, Tag = tab, MinWidth = 150, MaxWidth = 250 };
+        var item = new TabItem { Header = header, Tag = tab, MinWidth = 82, MaxWidth = 240, Width = 240 };
         closeButton.Click += (_, _) => CloseTab(tab);
         return item;
+    }
+
+    private void QueueUpdateTabWidths()
+    {
+        if (_tabWidthsUpdatePending)
+            return;
+        _tabWidthsUpdatePending = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            _tabWidthsUpdatePending = false;
+            UpdateTabWidths();
+        }));
+    }
+
+    private void Tabs_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        QueueUpdateTabWidths();
+        UpdateTabScrollButtons();
+    }
+
+    private ScrollViewer? GetTabHeaderScrollViewer() =>
+        Tabs.Template?.FindName("TabHeaderScrollViewer", Tabs) as ScrollViewer;
+
+    private void TabHeaderScrollViewer_ScrollChanged(object? sender, ScrollChangedEventArgs e) => UpdateTabScrollButtons();
+
+    private void UpdateTabWidths()
+    {
+        if (_tabs.Count == 0)
+        {
+            UpdateTabScrollButtons();
+            return;
+        }
+
+        var available = Tabs.ActualWidth > 0 ? Tabs.ActualWidth - 8 : 240;
+        var progressiveWidth = Math.Max(82, 240 - ((_tabs.Count - 1) * 14));
+        var width = Math.Max(82, Math.Min(available / _tabs.Count, progressiveWidth));
+        foreach (var tab in _tabs)
+        {
+            tab.Item.Width = width;
+            tab.Item.Padding = width < 130 ? new Thickness(5, 6, 5, 6) : new Thickness(9, 7, 9, 7);
+            if (tab.ProfileBadge is not null)
+            {
+                tab.ProfileBadge.MaxWidth = width < 145 ? 30 : 82;
+                if (tab.ProfileBadge.Child is TextBlock profileLabel)
+                    profileLabel.Text = width < 145 && tab.Profile.Name.Length > 1 ? tab.Profile.Name[..1] : tab.Profile.Name;
+            }
+            var badgeSpace = tab.IsPrivate ? 0 : width < 145 ? 35 : 88;
+            var audioSpace = tab.AudioButton?.Visibility == Visibility.Visible ? 24 : 0;
+            tab.TitleBlock.MaxWidth = Math.Max(15, width - badgeSpace - audioSpace - 48);
+            tab.Item.ToolTip = tab.IsPrivate ? tab.Title : $"{tab.Profile.Name} · {tab.Title}";
+        }
+        UpdateTabScrollButtons();
+    }
+
+    private void TabsScrollLeft_Click(object sender, RoutedEventArgs e)
+    {
+        if (GetTabHeaderScrollViewer() is { } scroller)
+            scroller.ScrollToHorizontalOffset(Math.Max(0, scroller.HorizontalOffset - 260));
+    }
+
+    private void TabsScrollRight_Click(object sender, RoutedEventArgs e)
+    {
+        if (GetTabHeaderScrollViewer() is { } scroller)
+            scroller.ScrollToHorizontalOffset(Math.Min(scroller.ScrollableWidth, scroller.HorizontalOffset + 260));
+    }
+
+    private void UpdateTabScrollButtons()
+    {
+        if (TabsScrollLeftButton is null || TabsScrollRightButton is null || GetTabHeaderScrollViewer() is not { } scroller)
+            return;
+        TabsScrollLeftButton.IsEnabled = scroller.HorizontalOffset > 1;
+        TabsScrollRightButton.IsEnabled = scroller.HorizontalOffset < scroller.ScrollableWidth - 1;
     }
 
     private void Tabs_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -927,6 +1047,8 @@ public partial class MainWindow : Window
         }
 
         _dragCandidate = tab;
+        _dragSelectedTab = tab;
+        _dragVisualApplied = false;
         _dragStartScreen = PointToScreen(e.GetPosition(this));
     }
 
@@ -934,6 +1056,7 @@ public partial class MainWindow : Window
     {
         if (_dragCandidate is null || _dragDetachInProgress || e.LeftButton != MouseButtonState.Pressed)
             return;
+        var draggedTab = _dragCandidate;
 
         var point = PointToScreen(e.GetPosition(this));
         if (Math.Abs(point.X - _dragStartScreen.X) < SystemParameters.MinimumHorizontalDragDistance &&
@@ -942,12 +1065,68 @@ public partial class MainWindow : Window
 
         var tabsOrigin = Tabs.PointToScreen(new Point(0, 0));
         var tabsBounds = new Rect(tabsOrigin, new Size(Tabs.ActualWidth, Tabs.ActualHeight));
-        tabsBounds.Inflate(16, 16);
         if (tabsBounds.Contains(point))
+        {
+            if (!_dragVisualApplied)
+            {
+                draggedTab.Item.Opacity = 0.88;
+                _dragVisualApplied = true;
+            }
+            var position = e.GetPosition(Tabs);
+            if (GetTabHeaderScrollViewer() is { } headerScroller)
+            {
+                if (position.X < 28 && headerScroller.HorizontalOffset > 0)
+                    headerScroller.ScrollToHorizontalOffset(Math.Max(0, headerScroller.HorizontalOffset - 12));
+                else if (position.X > Tabs.ActualWidth - 28 && headerScroller.HorizontalOffset < headerScroller.ScrollableWidth)
+                    headerScroller.ScrollToHorizontalOffset(Math.Min(headerScroller.ScrollableWidth, headerScroller.HorizontalOffset + 12));
+            }
+            foreach (var candidate in _tabs.ToArray())
+            {
+                if (ReferenceEquals(candidate, draggedTab))
+                    continue;
+                if (Tabs.ItemContainerGenerator.ContainerFromItem(candidate.Item) is not TabItem container)
+                    continue;
+                var bounds = container.TransformToAncestor(Tabs).TransformBounds(new Rect(new Point(0, 0), container.RenderSize));
+                if (!bounds.Contains(position))
+                    continue;
+
+                var fromIndex = _tabs.IndexOf(draggedTab);
+                var targetIndex = _tabs.IndexOf(candidate) + (position.X >= bounds.Left + bounds.Width / 2 ? 1 : 0);
+                if (targetIndex > fromIndex)
+                    targetIndex--;
+                targetIndex = Math.Clamp(targetIndex, 0, _tabs.Count - 1);
+                if (fromIndex >= 0 && fromIndex != targetIndex)
+                {
+                    var moving = draggedTab;
+                    var oldPositions = CaptureTabHeaderPositions();
+                    _isReorderingTabs = true;
+                    try
+                    {
+                        _tabs.RemoveAt(fromIndex);
+                        _tabs.Insert(targetIndex, moving);
+                        Tabs.Items.Remove(moving.Item);
+                        Tabs.Items.Insert(targetIndex, moving.Item);
+                        if (_dragSelectedTab is not null)
+                            Tabs.SelectedItem = _dragSelectedTab.Item;
+                    }
+                    finally { _isReorderingTabs = false; }
+                    AnimateTabHeaderPositions(oldPositions);
+                    RequestSave();
+                }
+                return;
+            }
+            return;
+        }
+        var detachBounds = tabsBounds;
+        detachBounds.Inflate(16, 16);
+        if (detachBounds.Contains(point))
             return;
 
-        var tab = _dragCandidate;
+        var tab = draggedTab;
+        tab.Item.Opacity = 1;
         _dragCandidate = null;
+        _dragSelectedTab = null;
+        _dragVisualApplied = false;
         _dragDetachInProgress = true;
         try
         {
@@ -969,8 +1148,59 @@ public partial class MainWindow : Window
 
     private void Tabs_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
+        if (_dragCandidate is not null)
+            _dragCandidate.Item.Opacity = 1;
         _dragCandidate = null;
+        _dragSelectedTab = null;
+        _dragVisualApplied = false;
         _dragDetachInProgress = false;
+    }
+
+    private Dictionary<BrowserTab, double> CaptureTabHeaderPositions()
+    {
+        var positions = new Dictionary<BrowserTab, double>();
+        foreach (var tab in _tabs)
+        {
+            if (Tabs.ItemContainerGenerator.ContainerFromItem(tab.Item) is not TabItem container)
+                continue;
+            try { positions[tab] = container.TransformToAncestor(Tabs).Transform(new Point(0, 0)).X; }
+            catch (InvalidOperationException) { }
+        }
+        return positions;
+    }
+
+    private void AnimateTabHeaderPositions(IReadOnlyDictionary<BrowserTab, double> oldPositions)
+    {
+        if (oldPositions.Count == 0)
+            return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+        {
+            foreach (var tab in _tabs)
+            {
+                if (!oldPositions.TryGetValue(tab, out var oldX) || Tabs.ItemContainerGenerator.ContainerFromItem(tab.Item) is not TabItem container)
+                    continue;
+                double newX;
+                try { newX = container.TransformToAncestor(Tabs).Transform(new Point(0, 0)).X; }
+                catch (InvalidOperationException) { continue; }
+                var offset = oldX - newX;
+                if (Math.Abs(offset) < 1)
+                    continue;
+
+                var movement = new TranslateTransform(offset, 0);
+                container.RenderTransform = movement;
+                var slide = new DoubleAnimation(0, TimeSpan.FromMilliseconds(105))
+                {
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                };
+                slide.Completed += (_, _) =>
+                {
+                    movement.BeginAnimation(TranslateTransform.XProperty, null);
+                    if (ReferenceEquals(container.RenderTransform, movement))
+                        container.RenderTransform = Transform.Identity;
+                };
+                movement.BeginAnimation(TranslateTransform.XProperty, slide);
+            }
+        }));
     }
 
     private static T? FindVisualAncestor<T>(DependencyObject? current) where T : DependencyObject
@@ -1015,6 +1245,8 @@ public partial class MainWindow : Window
             Tabs.SelectedIndex = Math.Clamp(index - 1, 0, _tabs.Count - 1);
 
         target.ShowTab(tab);
+        QueueUpdateTabWidths();
+        target.QueueUpdateTabWidths();
         target.UpdateAddressBar(tab);
         if (tab.WebView is null)
             _ = target.EnsureTabLoadedAsync(tab);
@@ -1035,10 +1267,20 @@ public partial class MainWindow : Window
         if (index < 0)
             return;
 
+        if (!tab.IsPrivate && !tab.IsExtensionPage && (IsWebAddress(tab.Url) || tab.IsInternalPage))
+        {
+            _closedTabs.Insert(0, new ClosedTabSnapshot(tab.Url, tab.Title, tab.Profile, tab.ProfileRuntime));
+            if (_closedTabs.Count > 20)
+                _closedTabs.RemoveAt(_closedTabs.Count - 1);
+            if (_reopenClosedMenuItem is not null)
+                _reopenClosedMenuItem.IsEnabled = true;
+        }
+
         tab.IsClosed = true;
         DisposeTabWebView(tab);
         _tabs.RemoveAt(index);
         Tabs.Items.Remove(tab.Item);
+        QueueUpdateTabWidths();
         if (_tabs.Count == 0)
         {
             CreateTab(StartPageUrl, "Nova aba", select: true);
@@ -1054,7 +1296,7 @@ public partial class MainWindow : Window
 
     private async void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_initializing || Tabs.SelectedItem is not TabItem selected || selected.Tag is not BrowserTab tab)
+        if (_isReorderingTabs || _initializing || Tabs.SelectedItem is not TabItem selected || selected.Tag is not BrowserTab tab)
             return;
 
         SetActiveProfileContext(tab.Profile, tab.ProfileRuntime);
@@ -1071,7 +1313,7 @@ public partial class MainWindow : Window
         BrowserSurface.Children.Clear();
         BrowserSurface.Children.Add(tab.Surface);
         UpdateAddressBar(tab);
-        var displayTitle = tab.IsHistoryPage ? "Histórico" : tab.IsFavoritesPage ? "Favoritos" : tab.IsSettingsPage ? "Configurações" : tab.IsStartPage ? "Painel Neura Play" : tab.Title;
+        var displayTitle = tab.IsHistoryPage ? "Histórico" : tab.IsFavoritesPage ? "Favoritos" : tab.IsSettingsPage ? "Configurações" : tab.IsHelpPage ? "Ajuda" : tab.IsStartPage ? "Painel Neura Play" : tab.Title;
         var modePrefix = tab.IsPrivate ? "Anônima · " : "";
         Title = tab.IsInternalPage ? $"{modePrefix}Neura Play" : $"{modePrefix}{displayTitle} — Neura Play";
         CaptionTitle.Text = modePrefix + displayTitle;
@@ -1142,6 +1384,9 @@ public partial class MainWindow : Window
             if (tab.IsClosed)
                 return;
             view.CoreWebView2.DocumentTitleChanged += (_, _) => tab.OwnerWindow.UpdateTabTitle(tab, view.CoreWebView2.DocumentTitle);
+            view.CoreWebView2.IsDocumentPlayingAudioChanged += (_, _) => tab.OwnerWindow.UpdateTabAudio(tab);
+            view.CoreWebView2.IsMutedChanged += (_, _) => tab.OwnerWindow.UpdateTabAudio(tab);
+            view.CoreWebView2.DownloadStarting += (_, args) => tab.OwnerWindow.OnDownloadStarting(tab, args);
             view.CoreWebView2.SourceChanged += (_, _) => tab.OwnerWindow.OnSourceChanged(tab, view.CoreWebView2.Source);
             view.CoreWebView2.NavigationStarting += (_, args) => tab.OwnerWindow.OnNavigationStarting(tab, args);
             view.CoreWebView2.NavigationCompleted += (_, args) => tab.OwnerWindow.OnNavigationCompleted(tab, args);
@@ -1152,12 +1397,10 @@ public partial class MainWindow : Window
             view.CoreWebView2.ContextMenuRequested += (_, args) => tab.OwnerWindow.OnWebViewContextMenuRequested(tab, args);
             view.CoreWebView2.WindowCloseRequested += (_, _) => tab.OwnerWindow.OnWindowCloseRequested(tab);
             view.CoreWebView2.ProcessFailed += (_, args) => tab.OwnerWindow.OnProcessFailed(tab, args);
+            view.ZoomFactorChanged += (_, _) => tab.OwnerWindow.SaveSiteZoom(tab, view.ZoomFactor);
 
             if (deferInitialNavigation)
-            {
-                tab.RecoveryAttempts = 0;
                 return;
-            }
 
             if (tab.IsStartPage)
             {
@@ -1179,10 +1422,14 @@ public partial class MainWindow : Window
                 tab.LastInternalUrl = SettingsPageUrl;
                 view.CoreWebView2.NavigateToString(CreateSettingsPageHtml(tab));
             }
+            else if (tab.IsHelpPage)
+            {
+                tab.LastInternalUrl = HelpPageUrl;
+                view.CoreWebView2.NavigateToString(CreateHelpPageHtml());
+            }
             else
                 view.CoreWebView2.Navigate(NormalizeSavedAddress(tab.Url));
 
-            tab.RecoveryAttempts = 0;
         }
         catch (Exception ex)
         {
@@ -1614,7 +1861,9 @@ public partial class MainWindow : Window
                 StatusText.Text = $"Navegação interrompida: {args.WebErrorStatus}";
             else
             {
-                tab.RecoveryAttempts = 0;
+                tab.LastSuccessfulNavigationUtc = DateTime.UtcNow;
+                ApplySiteZoom(tab);
+                UpdateTabAudio(tab);
                 if (!tab.IsExtensionPage)
                 {
                     AddHistoryEntry(tab);
@@ -1893,6 +2142,8 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if (tab.LastSuccessfulNavigationUtc != default && DateTime.UtcNow - tab.LastSuccessfulNavigationUtc > TimeSpan.FromSeconds(45))
+                tab.RecoveryAttempts = 0;
             tab.RecoveryAttempts++;
             if (tab.RecoveryAttempts > 3)
             {
@@ -1916,6 +2167,17 @@ public partial class MainWindow : Window
 
         if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
         {
+            if (_lastBrowserRecoveryUtc == default || DateTime.UtcNow - _lastBrowserRecoveryUtc > TimeSpan.FromSeconds(45))
+                _browserRecoveryAttempts = 0;
+            _lastBrowserRecoveryUtc = DateTime.UtcNow;
+            _browserRecoveryAttempts++;
+            if (_browserRecoveryAttempts > 3)
+            {
+                foreach (var affectedTab in _tabs)
+                    ShowTabPlaceholder(affectedTab, "O motor falhou várias vezes em sequência. A recuperação automática foi interrompida para evitar um ciclo de recargas. Use Recarregar quando o navegador estabilizar.", showRetry: true);
+                StatusText.Text = "Recuperação automática pausada após falhas repetidas do motor";
+                return;
+            }
             try { Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => _ = RecreateAllTabsAfterBrowserFailureAsync())); }
             catch (InvalidOperationException) { }
         }
@@ -2021,7 +2283,13 @@ public partial class MainWindow : Window
         if (showRetry)
         {
             var retry = new Button { Content = "Tentar novamente", Padding = new Thickness(16, 8, 16, 8), HorizontalAlignment = HorizontalAlignment.Center, Background = new SolidColorBrush(Color.FromRgb(47, 103, 161)), Foreground = Brushes.White, BorderThickness = new Thickness(0), Cursor = Cursors.Hand };
-            retry.Click += async (_, _) => await EnsureTabLoadedAsync(tab);
+            retry.Click += async (_, _) =>
+            {
+                tab.RecoveryAttempts = 0;
+                _browserRecoveryAttempts = 0;
+                _lastBrowserRecoveryUtc = default;
+                await EnsureTabLoadedAsync(tab);
+            };
             panel.Children.Add(retry);
         }
         tab.Surface.Children.Add(panel);
@@ -2068,6 +2336,67 @@ public partial class MainWindow : Window
     }
 
     private void NewTab_Click(object sender, RoutedEventArgs e) => CreateTab(StartPageUrl, "Nova aba", select: true);
+
+    private void ReopenClosedTab()
+    {
+        if (_closedTabs.Count == 0)
+        {
+            StatusText.Text = "Não há abas fechadas para reabrir nesta sessão";
+            return;
+        }
+
+        var closed = _closedTabs[0];
+        _closedTabs.RemoveAt(0);
+        if (_reopenClosedMenuItem is not null)
+            _reopenClosedMenuItem.IsEnabled = _closedTabs.Count > 0;
+        CreateTab(NormalizeSessionUrl(closed.Url), closed.Title, select: true, profile: closed.Profile, runtime: closed.Runtime);
+        StatusText.Text = $"Aba reaberta: {closed.Title}";
+    }
+
+    private void ToggleTabMute(BrowserTab tab)
+    {
+        if (tab.WebView?.CoreWebView2 is not { } core)
+            return;
+        core.IsMuted = !core.IsMuted;
+        UpdateTabAudio(tab);
+    }
+
+    private void UpdateTabAudio(BrowserTab tab)
+    {
+        if (tab.AudioButton is null)
+            return;
+        var isPlaying = tab.WebView?.CoreWebView2?.IsDocumentPlayingAudio == true;
+        var isMuted = tab.WebView?.CoreWebView2?.IsMuted == true;
+        tab.AudioButton.Visibility = isPlaying || isMuted ? Visibility.Visible : Visibility.Collapsed;
+        tab.AudioButton.Content = isMuted ? "\uE74F" : "\uE767";
+        tab.AudioButton.ToolTip = isMuted ? "Ativar som desta aba" : "Silenciar esta aba";
+    }
+
+    private static string? GetSiteKey(string? address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+            ? uri.Host.ToLowerInvariant()
+            : null;
+
+    private void SaveSiteZoom(BrowserTab tab, double zoomFactor)
+    {
+        var site = GetSiteKey(tab.Url);
+        if (site is null || !double.IsFinite(zoomFactor))
+            return;
+        var normalized = Math.Clamp(zoomFactor, 0.25, 5.0);
+        if (tab.ProfileRuntime.SiteZoomFactors.TryGetValue(site, out var previous) && Math.Abs(previous - normalized) < 0.005)
+            return;
+        tab.ProfileRuntime.SiteZoomFactors[site] = normalized;
+        RequestSave();
+    }
+
+    private void ApplySiteZoom(BrowserTab tab)
+    {
+        if (tab.WebView is null || GetSiteKey(tab.Url) is not { } site)
+            return;
+        var zoom = tab.ProfileRuntime.SiteZoomFactors.TryGetValue(site, out var factor) ? factor : 1.0;
+        if (Math.Abs(tab.WebView.ZoomFactor - zoom) >= 0.005)
+            tab.WebView.ZoomFactor = zoom;
+    }
 
     private void NewPrivateTab_Click(object sender, RoutedEventArgs e)
     {
@@ -2153,6 +2482,10 @@ public partial class MainWindow : Window
 
     private void Reload_Click(object sender, RoutedEventArgs e)
     {
+        if (Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab tab)
+            tab.RecoveryAttempts = 0;
+        _browserRecoveryAttempts = 0;
+        _lastBrowserRecoveryUtc = default;
         if (ActiveWebView is { } view)
             view.CoreWebView2.Reload();
     }
@@ -2216,13 +2549,19 @@ public partial class MainWindow : Window
     private void RefreshFavoritesBar()
     {
         FavoritesBar.Children.Clear();
-        if (_favorites.Count == 0)
+        var visibleFavorites = _selectedFavoriteFolder is null
+            ? _favorites
+            : _favorites.Where(favorite => string.Equals(favorite.Folder, _selectedFavoriteFolder, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (visibleFavorites.Count == 0)
         {
-            FavoritesBar.Children.Add(new TextBlock { Text = "☆  Salve páginas nos favoritos com Ctrl+D", Foreground = new SolidColorBrush(Color.FromRgb(100, 123, 145)), FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 0, 0) });
+            var message = _selectedFavoriteFolder is null ? "☆  Salve páginas nos favoritos com Ctrl+D" : $"Esta pasta ainda não tem favoritos: {_selectedFavoriteFolder}";
+            FavoritesBar.Children.Add(new TextBlock { Text = message, Foreground = new SolidColorBrush(Color.FromRgb(100, 123, 145)), FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 0, 0) });
+            FavoritesScrollViewer.ScrollToHorizontalOffset(0);
+            UpdateFavoritesScrollButtons();
             return;
         }
 
-        foreach (var favorite in _favorites)
+        foreach (var favorite in visibleFavorites)
         {
             var content = new StackPanel { Orientation = Orientation.Horizontal };
             content.Children.Add(new TextBlock { Text = "★", Foreground = new SolidColorBrush(Color.FromRgb(85, 177, 235)), FontSize = 12, Margin = new Thickness(0, 0, 6, 0) });
@@ -2232,6 +2571,102 @@ public partial class MainWindow : Window
             button.ContextMenu = CreateFavoriteContextMenu(button, favorite);
             FavoritesBar.Children.Add(button);
         }
+        UpdateFavoritesFolderButton();
+        UpdateFavoritesScrollButtons();
+    }
+
+    private void FavoritesScrollLeft_Click(object sender, RoutedEventArgs e) => FavoritesScrollViewer.ScrollToHorizontalOffset(Math.Max(0, FavoritesScrollViewer.HorizontalOffset - 240));
+
+    private void FavoritesScrollRight_Click(object sender, RoutedEventArgs e) => FavoritesScrollViewer.ScrollToHorizontalOffset(Math.Min(FavoritesScrollViewer.ScrollableWidth, FavoritesScrollViewer.HorizontalOffset + 240));
+
+    private void FavoritesScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e) => UpdateFavoritesScrollButtons();
+
+    private void FavoritesScrollViewer_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateFavoritesScrollButtons();
+
+    private void UpdateFavoritesScrollButtons()
+    {
+        if (FavoritesScrollLeftButton is null || FavoritesScrollRightButton is null || FavoritesScrollViewer is null)
+            return;
+        FavoritesScrollLeftButton.IsEnabled = FavoritesScrollViewer.HorizontalOffset > 1;
+        FavoritesScrollRightButton.IsEnabled = FavoritesScrollViewer.HorizontalOffset < FavoritesScrollViewer.ScrollableWidth - 1;
+    }
+
+    private void UpdateFavoritesFolderButton()
+    {
+        if (FavoritesFolderButton is not null)
+            FavoritesFolderButton.Content = _selectedFavoriteFolder is null ? "Pastas ▾" : $"{_selectedFavoriteFolder} ▾";
+    }
+
+    private void FavoritesFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        var runtime = _profileRuntime;
+        if (runtime is null)
+            return;
+        var menu = CreateNeuraMenu(FavoritesFolderButton);
+        AddContextAction(menu, _selectedFavoriteFolder is null ? "✓  Todos os favoritos" : "Todos os favoritos", () => SelectFavoriteFolder(null));
+        foreach (var folder in runtime.FavoriteFolders.Order(StringComparer.CurrentCultureIgnoreCase))
+        {
+            var capturedFolder = folder;
+            AddContextAction(menu, string.Equals(_selectedFavoriteFolder, folder, StringComparison.OrdinalIgnoreCase) ? $"✓  {folder}" : folder, () => SelectFavoriteFolder(capturedFolder));
+        }
+        AddContextSeparator(menu);
+        AddContextAction(menu, "+ Criar pasta…", () => CreateFavoriteFolder(runtime));
+        menu.PlacementTarget = FavoritesFolderButton;
+        menu.IsOpen = true;
+    }
+
+    private void SelectFavoriteFolder(string? folder)
+    {
+        _selectedFavoriteFolder = folder;
+        UpdateFavoritesFolderButton();
+        RefreshFavoritesBar();
+    }
+
+    private void CreateFavoriteFolder(BrowserProfileRuntime runtime, FavoriteEntry? moveFavorite = null)
+    {
+        var dialog = new Window
+        {
+            Title = "Nova pasta de favoritos",
+            Owner = this,
+            Width = 390,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            Background = new SolidColorBrush(Color.FromRgb(6, 13, 23)),
+            Foreground = new SolidColorBrush(Color.FromRgb(237, 244, 252)),
+            FontFamily = new FontFamily("Segoe UI")
+        };
+        var panel = new StackPanel { Margin = new Thickness(18) };
+        panel.Children.Add(new TextBlock { Text = "Nome da pasta", Foreground = new SolidColorBrush(Color.FromRgb(166, 190, 211)), Margin = new Thickness(0, 0, 0, 7) });
+        var nameBox = new TextBox { Padding = new Thickness(9, 7, 9, 7), Background = new SolidColorBrush(Color.FromRgb(5, 11, 19)), Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(38, 74, 108)) };
+        panel.Children.Add(nameBox);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        var cancel = MakeDownloadsButton("Cancelar");
+        cancel.IsCancel = true;
+        cancel.Margin = new Thickness(0, 0, 8, 0);
+        cancel.Click += (_, _) => dialog.DialogResult = false;
+        var create = MakeDownloadsButton("Criar pasta");
+        create.IsDefault = true;
+        create.Click += (_, _) => dialog.DialogResult = true;
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(create);
+        panel.Children.Add(buttons);
+        dialog.Content = panel;
+        nameBox.Focus();
+        if (dialog.ShowDialog() != true)
+            return;
+        var name = nameBox.Text.Trim();
+        if (name.Length == 0)
+            return;
+        if (!runtime.FavoriteFolders.Contains(name, StringComparer.OrdinalIgnoreCase))
+            runtime.FavoriteFolders.Add(name);
+        if (moveFavorite is not null)
+            moveFavorite.Folder = name;
+        _selectedFavoriteFolder = name;
+        UpdateFavoritesFolderButton();
+        RefreshFavoritesBar();
+        RequestSave();
+        StatusText.Text = $"Pasta de favoritos criada: {name}";
     }
 
     private ContextMenu CreateFavoritesToolbarContextMenu()
@@ -2271,12 +2706,43 @@ public partial class MainWindow : Window
             AddContextAction(menu, "Abrir numa janela privada", () => OpenAddressInNewWindow(sourceTab, favorite.Url, privateWindow: true));
             AddContextSeparator(menu);
             AddContextAction(menu, "Editar…", () => EditFavorite(sourceTab.ProfileRuntime, favorite));
+            var moveMenu = new MenuItem { Header = "Mover para pasta", Foreground = Brushes.White };
+            AddFavoriteFolderAction(moveMenu, "Sem pasta", () => MoveFavoriteToFolder(sourceTab.ProfileRuntime, favorite, ""));
+            foreach (var folder in sourceTab.ProfileRuntime.FavoriteFolders.Order(StringComparer.CurrentCultureIgnoreCase))
+            {
+                var capturedFolder = folder;
+                AddFavoriteFolderAction(moveMenu, folder, () => MoveFavoriteToFolder(sourceTab.ProfileRuntime, favorite, capturedFolder));
+            }
+            moveMenu.Items.Add(new Separator());
+            AddFavoriteFolderAction(moveMenu, "+ Criar pasta e mover…", () => CreateFavoriteFolder(sourceTab.ProfileRuntime, favorite));
+            menu.Items.Add(moveMenu);
             AddContextAction(menu, "Mover para o Lixo", () => RemoveFavorite(sourceTab.ProfileRuntime, favorite), foreground: new SolidColorBrush(Color.FromRgb(255, 153, 162)));
             AddContextSeparator(menu);
             AddContextAction(menu, "Favoritos…", () => OpenFavoritesManager(sourceTab));
             AddContextAction(menu, sourceTab.ProfileRuntime.ShowFavoritesBar ? "Ocultar barra de favoritos" : "Mostrar barra de favoritos", () => ToggleFavoritesBar(sourceTab.ProfileRuntime));
         }
         return menu;
+    }
+
+    private static void AddFavoriteFolderAction(MenuItem menu, string label, Action action)
+    {
+        var item = new MenuItem { Header = label, Foreground = Brushes.White };
+        item.Click += (_, _) => action();
+        menu.Items.Add(item);
+    }
+
+    private void MoveFavoriteToFolder(BrowserProfileRuntime runtime, FavoriteEntry favorite, string folder)
+    {
+        favorite.Folder = folder;
+        if (ReferenceEquals(runtime, _profileRuntime))
+        {
+            _selectedFavoriteFolder = string.IsNullOrEmpty(folder) ? null : folder;
+            UpdateFavoritesFolderButton();
+            RefreshFavoritesBar();
+        }
+        RefreshFavoritesPages(runtime);
+        RequestSave();
+        StatusText.Text = string.IsNullOrEmpty(folder) ? "Favorito movido para Sem pasta" : $"Favorito movido para {folder}";
     }
 
     private static void AddContextAction(ContextMenu menu, string header, Action action, bool enabled = true, Brush? foreground = null)
@@ -2347,7 +2813,7 @@ public partial class MainWindow : Window
         }
         var normalizedTitle = string.IsNullOrWhiteSpace(title) ? address : title.Trim();
         runtime.DeletedFavorites = runtime.DeletedFavorites.Where(item => !string.Equals(item.Key, FavoriteKey(address), StringComparison.OrdinalIgnoreCase)).ToList();
-        runtime.Favorites.Add(new FavoriteEntry { Url = address, Title = normalizedTitle, AddedAt = DateTime.UtcNow });
+        runtime.Favorites.Add(new FavoriteEntry { Url = address, Title = normalizedTitle, AddedAt = DateTime.UtcNow, Folder = ReferenceEquals(runtime, _profileRuntime) ? _selectedFavoriteFolder ?? "" : "" });
         if (ReferenceEquals(runtime, _profileRuntime))
         {
             RefreshFavoritesBar();
@@ -3882,6 +4348,304 @@ public partial class MainWindow : Window
 
     private void Games_Click(object sender, RoutedEventArgs e) => NavigateAddress("https://www.crazygames.com/");
 
+    private void Downloads_Click(object sender, RoutedEventArgs e) => ShowDownloads();
+
+    private void OnDownloadStarting(BrowserTab tab, CoreWebView2DownloadStartingEventArgs args)
+    {
+        try
+        {
+            var operation = args.DownloadOperation;
+            var downloadsDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            Directory.CreateDirectory(downloadsDirectory);
+            var suggestedName = Path.GetFileName(args.ResultFilePath);
+            if (string.IsNullOrWhiteSpace(suggestedName))
+                suggestedName = Path.GetFileName(new Uri(operation.Uri).LocalPath);
+            if (string.IsNullOrWhiteSpace(suggestedName))
+                suggestedName = "download";
+            foreach (var invalid in Path.GetInvalidFileNameChars())
+                suggestedName = suggestedName.Replace(invalid, '_');
+            var target = Path.Combine(downloadsDirectory, suggestedName);
+            var stem = Path.GetFileNameWithoutExtension(target);
+            var extension = Path.GetExtension(target);
+            for (var suffix = 1; File.Exists(target) || _downloads.Any(item => string.Equals(item.FilePath, target, StringComparison.OrdinalIgnoreCase)); suffix++)
+                target = Path.Combine(downloadsDirectory, $"{stem} ({suffix}){extension}");
+
+            args.ResultFilePath = target;
+            args.Handled = true;
+            var entry = new DownloadEntry
+            {
+                Operation = operation,
+                FilePath = target,
+                Source = operation.Uri,
+                StartedAt = DateTime.Now
+            };
+            _downloads.Insert(0, entry);
+            operation.BytesReceivedChanged += (_, _) => Dispatcher.BeginInvoke(new Action(UpdateDownloadRows));
+            operation.StateChanged += (_, _) => Dispatcher.BeginInvoke(new Action(BuildDownloadRows));
+            BuildDownloadRows();
+            StatusText.Text = $"Baixando {Path.GetFileName(target)}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or UriFormatException or COMException)
+        {
+            Debug.WriteLine($"Não foi possível iniciar o download: {ex}");
+            args.Cancel = true;
+            if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
+                StatusText.Text = "Não foi possível preparar a pasta de downloads";
+        }
+    }
+
+    private void ShowDownloads()
+    {
+        if (_downloadsWindow is { IsVisible: true } open)
+        {
+            open.Activate();
+            return;
+        }
+
+        var window = new Window
+        {
+            Title = "Downloads · Neura Play",
+            Owner = this,
+            Width = 760,
+            Height = 520,
+            MinWidth = 620,
+            MinHeight = 360,
+            WindowStyle = WindowStyle.None,
+            ResizeMode = ResizeMode.CanResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = new SolidColorBrush(Color.FromRgb(6, 13, 23)),
+            Foreground = new SolidColorBrush(Color.FromRgb(237, 244, 252)),
+            FontFamily = new FontFamily("Segoe UI")
+        };
+        WindowChrome.SetWindowChrome(window, new WindowChrome { CaptionHeight = 36, ResizeBorderThickness = new Thickness(6), CornerRadius = new CornerRadius(0), GlassFrameThickness = new Thickness(0), UseAeroCaptionButtons = false });
+        _downloadsWindow = window;
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var titlebar = new Grid { Background = new SolidColorBrush(Color.FromRgb(9, 19, 33)) };
+        titlebar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titlebar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var titlebarLabel = new TextBlock { Text = "NEURA  |  DOWNLOADS", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(112, 206, 255)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+        titlebar.Children.Add(titlebarLabel);
+        var closeWindow = new Button { Content = "×", Width = 44, Height = 36, FontSize = 18, Foreground = new SolidColorBrush(Color.FromRgb(190, 205, 220)), Background = Brushes.Transparent, BorderThickness = new Thickness(0), Cursor = Cursors.Hand, ToolTip = "Fechar downloads" };
+        WindowChrome.SetIsHitTestVisibleInChrome(closeWindow, true);
+        closeWindow.Click += (_, _) => window.Close();
+        Grid.SetColumn(closeWindow, 1);
+        titlebar.Children.Add(closeWindow);
+        root.Children.Add(titlebar);
+        var content = new Grid { Margin = new Thickness(18, 14, 18, 18) };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(content, 1);
+        root.Children.Add(content);
+        var title = new TextBlock { Text = "Downloads", FontSize = 21, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+        content.Children.Add(title);
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 12) };
+        Grid.SetRow(toolbar, 1);
+        var folder = MakeDownloadsButton("Abrir pasta");
+        folder.Click += (_, _) => OpenDownloadsFolder();
+        toolbar.Children.Add(folder);
+        var clear = MakeDownloadsButton("Limpar concluídos");
+        clear.Margin = new Thickness(8, 0, 0, 0);
+        clear.Click += (_, _) =>
+        {
+            foreach (var item in _downloads.ToArray())
+            {
+                try
+                {
+                    if (item.Operation.State == CoreWebView2DownloadState.Completed || item.Cancelled)
+                        _downloads.Remove(item);
+                }
+                catch (COMException) { _downloads.Remove(item); }
+            }
+            BuildDownloadRows();
+        };
+        toolbar.Children.Add(clear);
+        content.Children.Add(toolbar);
+        var scroller = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        _downloadsRows = new StackPanel();
+        scroller.Content = _downloadsRows;
+        Grid.SetRow(scroller, 2);
+        content.Children.Add(scroller);
+        window.Content = root;
+        window.Closed += (_, _) => { if (ReferenceEquals(_downloadsWindow, window)) { _downloadsWindow = null; _downloadsRows = null; _downloadUiTimer.Stop(); } };
+        BuildDownloadRows();
+        _downloadUiTimer.Start();
+        window.Show();
+    }
+
+    private static Button MakeDownloadsButton(string label) => new()
+    {
+        Content = label,
+        Padding = new Thickness(12, 7, 12, 7),
+        Background = new SolidColorBrush(Color.FromRgb(14, 33, 52)),
+        Foreground = new SolidColorBrush(Color.FromRgb(222, 239, 252)),
+        BorderBrush = new SolidColorBrush(Color.FromRgb(36, 76, 111)),
+        BorderThickness = new Thickness(1),
+        Cursor = Cursors.Hand
+    };
+
+    private void BuildDownloadRows()
+    {
+        if (_downloadsRows is null)
+            return;
+        _downloadsRows.Children.Clear();
+        if (_downloads.Count == 0)
+        {
+            _downloadsRows.Children.Add(new TextBlock { Text = "Seus downloads aparecerão aqui.", Foreground = new SolidColorBrush(Color.FromRgb(142, 164, 186)), Margin = new Thickness(4, 18, 4, 4) });
+            return;
+        }
+
+        foreach (var entry in _downloads)
+        {
+            var card = new Border { Background = new SolidColorBrush(Color.FromRgb(10, 25, 40)), BorderBrush = new SolidColorBrush(Color.FromRgb(31, 58, 82)), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9), Padding = new Thickness(12), Margin = new Thickness(0, 0, 0, 8) };
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var details = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var name = new TextBlock { Text = Path.GetFileName(entry.FilePath), FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis };
+            var status = new TextBlock { Foreground = new SolidColorBrush(Color.FromRgb(150, 177, 201)), FontSize = 11, Margin = new Thickness(0, 3, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+            var progress = new ProgressBar { Height = 5, Margin = new Thickness(0, 8, 18, 0), Minimum = 0, Maximum = 100, Foreground = new SolidColorBrush(Color.FromRgb(67, 166, 255)), Background = new SolidColorBrush(Color.FromRgb(24, 42, 58)) };
+            entry.StatusText = status;
+            entry.ProgressBar = progress;
+            details.Children.Add(name);
+            details.Children.Add(status);
+            details.Children.Add(progress);
+            grid.Children.Add(details);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(actions, 1);
+            if (entry.Operation.State == CoreWebView2DownloadState.InProgress)
+            {
+                var pause = MakeDownloadsButton("Pausar");
+                pause.Margin = new Thickness(0, 0, 6, 0);
+                pause.Click += (_, _) => { try { entry.Operation.Pause(); entry.Paused = true; BuildDownloadRows(); } catch (COMException) { } };
+                actions.Children.Add(pause);
+                var cancel = MakeDownloadsButton("Cancelar");
+                cancel.Click += (_, _) => { try { entry.Cancelled = true; entry.Operation.Cancel(); BuildDownloadRows(); } catch (COMException) { } };
+                actions.Children.Add(cancel);
+            }
+            else if (entry.Operation.State == CoreWebView2DownloadState.Interrupted && entry.Operation.CanResume && !entry.Cancelled)
+            {
+                var resume = MakeDownloadsButton("Retomar");
+                resume.Margin = new Thickness(0, 0, 6, 0);
+                resume.Click += (_, _) => { try { entry.Operation.Resume(); entry.Paused = false; BuildDownloadRows(); } catch (COMException) { } };
+                actions.Children.Add(resume);
+                var cancel = MakeDownloadsButton("Cancelar");
+                cancel.Click += (_, _) => { try { entry.Cancelled = true; entry.Operation.Cancel(); BuildDownloadRows(); } catch (COMException) { } };
+                actions.Children.Add(cancel);
+            }
+            else if (entry.Operation.State == CoreWebView2DownloadState.Completed)
+            {
+                var open = MakeDownloadsButton("Abrir arquivo");
+                open.Click += (_, _) => OpenDownloadedFile(entry.FilePath);
+                actions.Children.Add(open);
+            }
+            grid.Children.Add(actions);
+            card.Child = grid;
+            _downloadsRows.Children.Add(card);
+        }
+        UpdateDownloadRows();
+    }
+
+    private void UpdateDownloadRows()
+    {
+        foreach (var entry in _downloads)
+        {
+            if (entry.StatusText is null || entry.ProgressBar is null)
+                continue;
+            try
+            {
+                var operation = entry.Operation;
+                var received = operation.BytesReceived;
+                var total = operation.TotalBytesToReceive.GetValueOrDefault();
+                entry.ProgressBar.IsIndeterminate = operation.State == CoreWebView2DownloadState.InProgress && total <= 0;
+                entry.ProgressBar.Value = total > 0 ? Math.Clamp(received * 100d / total, 0, 100) : 0;
+                entry.StatusText.Text = entry.Cancelled ? "Cancelado" : operation.State switch
+                {
+                    CoreWebView2DownloadState.Completed => "Concluído",
+                    CoreWebView2DownloadState.InProgress => $"Baixando · {FormatByteCount(received)} de {(total > 0 ? FormatByteCount(total) : "tamanho desconhecido")}",
+                    _ when entry.Paused => $"Pausado · {FormatByteCount(received)} baixados",
+                    _ => $"Interrompido · {operation.InterruptReason}"
+                };
+            }
+            catch (COMException) { entry.StatusText.Text = "Download indisponível"; }
+        }
+    }
+
+    private static string FormatByteCount(long bytes)
+    {
+        bytes = Math.Max(0, bytes);
+        return bytes < 1024 * 1024 ? $"{bytes / 1024d:0} KB" : $"{bytes / (1024d * 1024d):0.0} MB";
+    }
+
+    private static string FormatByteCount(ulong bytes) => bytes < 1024 * 1024 ? $"{bytes / 1024d:0} KB" : $"{bytes / (1024d * 1024d):0.0} MB";
+
+    private static void OpenDownloadedFile(string path)
+    {
+        try { if (File.Exists(path)) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch (Exception ex) when (ex is IOException or Win32Exception) { }
+    }
+
+    private void OpenDownloadsFolder()
+    {
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        try { Directory.CreateDirectory(folder); Process.Start(new ProcessStartInfo("explorer.exe", folder) { UseShellExecute = true }); }
+        catch (Exception ex) when (ex is IOException or Win32Exception) { StatusText.Text = "Não foi possível abrir a pasta de downloads"; }
+    }
+
+    private void WhatsApp_Click(object sender, RoutedEventArgs e)
+    {
+        var activeTab = Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab current ? current : null;
+        CreateTab(
+            "https://web.whatsapp.com/",
+            "WhatsApp",
+            select: true,
+            profile: activeTab?.Profile ?? _activeBrowserProfile,
+            runtime: activeTab?.ProfileRuntime ?? _profileRuntime);
+        StatusText.Text = "WhatsApp Web aberto em uma nova aba do perfil atual";
+    }
+
+    private void SidebarToggle_Click(object sender, RoutedEventArgs e) => SetSidebarCollapsed(!_sidebarCollapsed);
+
+    private void SetSidebarCollapsed(bool collapsed)
+    {
+        _sidebarCollapsed = collapsed;
+        var width = new GridLength(collapsed ? 64 : 212);
+        TitleSidebarColumn.Width = width;
+        SidebarColumn.Width = width;
+        FooterSidebarColumn.Width = width;
+        SidebarLayout.Margin = collapsed ? new Thickness(4, 13, 4, 10) : new Thickness(11, 13, 11, 10);
+        UpdatesCard.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        FooterBrandLabel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        AppBrandStackPanel.Margin = collapsed ? new Thickness(4, 0, 0, 0) : new Thickness(15, 0, 0, 0);
+        if (AppBrandStackPanel.Children.OfType<Image>().FirstOrDefault() is { } appIcon)
+            appIcon.Margin = collapsed ? new Thickness(0) : new Thickness(0, 0, 9, 0);
+        foreach (var child in AppBrandStackPanel.Children)
+            if (child is TextBlock or Border)
+                ((FrameworkElement)child).Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+
+        foreach (var child in SidebarNavigation.Children)
+        {
+            if (child is TextBlock sectionHeading)
+            {
+                sectionHeading.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+                continue;
+            }
+
+            if (child is Button button && button.Content is StackPanel item && item.Children.Count > 1)
+                for (var index = 1; index < item.Children.Count; index++)
+                    if (item.Children[index] is FrameworkElement label)
+                        label.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        SidebarToggleButton.Content = collapsed ? "\uE76C" : "\uE76B";
+        SidebarToggleButton.ToolTip = collapsed ? "Expandir barra lateral" : "Recolher barra lateral";
+        StatusText.Text = collapsed ? "Barra lateral recolhida · mais espaço para a página" : "Barra lateral expandida";
+    }
+
     private async void SaveSession_Click(object sender, RoutedEventArgs e)
     {
         _savePending = true;
@@ -3916,6 +4680,9 @@ public partial class MainWindow : Window
         try
         {
             var target = ResolveAddress(text);
+            tab.RecoveryAttempts = 0;
+            _browserRecoveryAttempts = 0;
+            _lastBrowserRecoveryUtc = default;
             tab.PendingAddressBarFileNavigation = Uri.TryCreate(target, UriKind.Absolute, out var targetUri) && targetUri.Scheme == Uri.UriSchemeFile
                 ? targetUri.AbsoluteUri
                 : null;
@@ -4019,6 +4786,20 @@ public partial class MainWindow : Window
         public CoreWebView2BrowserExtension? Extension { get; set; }
     }
 
+    private sealed record ClosedTabSnapshot(string Url, string Title, BrowserProfile Profile, BrowserProfileRuntime Runtime);
+
+    private sealed class DownloadEntry
+    {
+        public required CoreWebView2DownloadOperation Operation { get; init; }
+        public required string FilePath { get; init; }
+        public required string Source { get; init; }
+        public DateTime StartedAt { get; init; }
+        public bool Paused { get; set; }
+        public bool Cancelled { get; set; }
+        public TextBlock? StatusText { get; set; }
+        public ProgressBar? ProgressBar { get; set; }
+    }
+
     private sealed class PrivateBrowserSession
     {
         public required string UserDataPath { get; init; }
@@ -4046,7 +4827,10 @@ public partial class MainWindow : Window
             if (e.Key == Key.L) { AddressBox.Focus(); AddressBox.SelectAll(); e.Handled = true; }
             else if (e.Key == Key.N && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) { NewPrivateTab_Click(this, new RoutedEventArgs()); e.Handled = true; }
             else if (e.Key == Key.N) { OpenNewWindow(_activeBrowserProfile); e.Handled = true; }
+            else if (e.Key == Key.T && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) { ReopenClosedTab(); e.Handled = true; }
             else if (e.Key == Key.T) { CreateTab(StartPageUrl, "Nova aba", select: true); e.Handled = true; }
+            else if (e.Key == Key.J) { ShowDownloads(); e.Handled = true; }
+            else if (e.Key == Key.D0 || e.Key == Key.NumPad0) { if (ActiveWebView is { } zoomView) zoomView.ZoomFactor = 1.0; e.Handled = true; }
             else if (e.Key == Key.H) { History_Click(this, new RoutedEventArgs()); e.Handled = true; }
             else if (e.Key == Key.D) { ToggleFavorite(); e.Handled = true; }
             else if (e.Key == Key.W && Tabs.SelectedItem is TabItem selected && selected.Tag is BrowserTab tab) { CloseTab(tab); e.Handled = true; }
@@ -4212,6 +4996,8 @@ public partial class MainWindow : Window
                     ShowFavoritesBar = runtime.ShowFavoritesBar,
                     SearchEngine = runtime.SearchEngine,
                     Favorites = runtime.Favorites.ToList(),
+                    FavoriteFolders = runtime.FavoriteFolders.ToList(),
+                    SiteZoomFactors = new Dictionary<string, double>(runtime.SiteZoomFactors, StringComparer.OrdinalIgnoreCase),
                     DeletedFavorites = runtime.DeletedFavorites.ToList(),
                     History = runtime.History.ToList(),
                     Tabs = savedTabs
@@ -4452,3 +5238,4 @@ public partial class MainWindow : Window
         <div class="foot">SUA SESSÃO É SALVA NESTE COMPUTADOR <strong>·</strong> CTRL+T NOVA ABA <strong>·</strong> CTRL+L PESQUISA</div></main></body></html>
         """;
 }
+

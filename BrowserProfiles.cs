@@ -19,6 +19,9 @@ internal sealed class BrowserProfileRuntime
     {
         ProfileId = profileId;
         Favorites = session.Favorites ?? [];
+        FavoriteFolders = session.FavoriteFolders ?? [];
+        SiteZoomFactors = new Dictionary<string, double>(session.SiteZoomFactors ?? new(), StringComparer.OrdinalIgnoreCase);
+        FavoriteFolders = FavoriteFolders.Where(folder => !string.IsNullOrWhiteSpace(folder)).Select(folder => folder.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         DeletedFavorites = session.DeletedFavorites ?? [];
         History = session.History ?? [];
         AdBlockEnabled = session.AdBlockEnabled;
@@ -35,6 +38,8 @@ internal sealed class BrowserProfileRuntime
 
     public string ProfileId { get; }
     public List<FavoriteEntry> Favorites { get; set; }
+    public List<string> FavoriteFolders { get; set; }
+    public Dictionary<string, double> SiteZoomFactors { get; }
     public List<VaultTombstone> DeletedFavorites { get; set; }
     public List<HistoryEntry> History { get; set; }
     public List<VaultCredential> VaultPasswords { get; set; } = [];
@@ -138,3 +143,4 @@ internal static class BrowserProfileStore
         return safe.Trim();
     }
 }
+

@@ -79,6 +79,14 @@
         </Style>
         <Style TargetType="TabControl">
             <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/>
+            <Setter Property="ItemsPanel"><Setter.Value><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></Setter.Value></Setter>
+            <Setter Property="Template"><Setter.Value>
+                <ControlTemplate TargetType="TabControl">
+                    <ScrollViewer x:Name="TabHeaderScrollViewer" Background="{TemplateBinding Background}" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Focusable="False">
+                        <ItemsPresenter SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                    </ScrollViewer>
+                </ControlTemplate>
+            </Setter.Value></Setter>
         </Style>
         <Style x:Key="NeuraDarkScrollBar" TargetType="ScrollBar">
             <Setter Property="Width" Value="13"/><Setter Property="Background" Value="#081522"/>
@@ -119,13 +127,14 @@
         <Grid.RowDefinitions><RowDefinition Height="38"/><RowDefinition Height="*"/><RowDefinition Height="28"/></Grid.RowDefinitions>
 
         <Grid Grid.Row="0" Background="#091321">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="212"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="15,0,0,0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="TitleSidebarColumn" Width="212"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel x:Name="AppBrandStackPanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="15,0,0,0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                 <Image Source="Assets/NeuraPlay.ico" Width="22" Height="22" Margin="0,0,9,0"/>
                 <TextBlock Text="NEURA" FontSize="12" FontWeight="Bold" Foreground="#F1F6FC" VerticalAlignment="Center"/>
                 <Border Width="1" Height="16" Background="#29435D" Margin="10,0"/>
                 <TextBlock Text="PLAY" FontSize="10" FontWeight="Bold" Foreground="#70CEFF" VerticalAlignment="Center"/>
             </StackPanel>
+            <Button x:Name="SidebarToggleButton" Grid.Column="0" Style="{StaticResource ChromeButton}" Content="&#xE76B;" FontFamily="Segoe MDL2 Assets" FontSize="12" Padding="5,5" Width="26" Height="30" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" ToolTip="Recolher barra lateral" Click="SidebarToggle_Click" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
             <TextBlock Grid.Column="1" x:Name="CaptionTitle" Text="Neura Play" Foreground="#91A8BF" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="10,0" IsHitTestVisible="False"/>
             <StackPanel Grid.Column="2" Orientation="Horizontal">
                 <Button Style="{StaticResource CaptionButton}" Content="&#xE921;" ToolTip="Minimizar" Click="Minimize_Click"/>
@@ -137,18 +146,21 @@
         </Grid>
 
         <Grid Grid.Row="1">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="212"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <Border Grid.Column="0" Background="#081321" BorderBrush="#1B3249" BorderThickness="0,0,1,0">
-                <Grid Margin="11,13,11,10">
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarColumn" Width="212"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Border x:Name="SidebarRoot" Grid.Column="0" Background="#081321" BorderBrush="#1B3249" BorderThickness="0,0,1,0">
+                <Grid x:Name="SidebarLayout" Margin="11,13,11,10">
                     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel>
+                        <StackPanel x:Name="SidebarNavigation">
                             <TextBlock Text="PRINCIPAL" Foreground="#6E91B3" FontSize="9" FontWeight="Bold" Margin="8,4,0,8"/>
                             <Button x:Name="SidebarHomeButton" Style="{StaticResource SidebarButton}" Background="#0D2541" BorderBrush="#174F85" Foreground="#EAF5FF" Click="Home_Click">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE80F;" FontFamily="Segoe MDL2 Assets" Foreground="#63C7FF" Width="25" FontSize="14"/><TextBlock Text="Painel"/></StackPanel>
                             </Button>
                             <Button Style="{StaticResource SidebarButton}" Click="Games_Click">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE7FC;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Jogos"/></StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource SidebarButton}" Click="WhatsApp_Click" ToolTip="Abrir WhatsApp Web em uma nova aba deste perfil">
+                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE715;" FontFamily="Segoe MDL2 Assets" Foreground="#61D394" Width="27" FontSize="15"/><TextBlock Text="WhatsApp"/></StackPanel>
                             </Button>
                             <Button Style="{StaticResource SidebarButton}" Click="NewPrivateTab_Click" ToolTip="Abre uma guia temporária; Ctrl+Shift+N">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" Foreground="#70CEFF" Width="27" FontSize="15"/><TextBlock Text="Guia anônima"/></StackPanel>
@@ -164,8 +176,15 @@
                             <Button Style="{StaticResource SidebarButton}" Click="Extensions_Click" ToolTip="Abrir o gerenciador para instalar, ativar ou remover extensões">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="🧩" FontFamily="Segoe UI Emoji" Foreground="#70CEFF" Width="27" FontSize="14"/><TextBlock Text="Extensões"/></StackPanel>
                             </Button>
+                            <Button Style="{StaticResource SidebarButton}" Click="Downloads_Click" ToolTip="Ver, pausar ou cancelar downloads (Ctrl+J)">
+                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE896;" FontFamily="Segoe MDL2 Assets" Foreground="#9CC9E8" Width="27" FontSize="15"/><TextBlock Text="Downloads"/></StackPanel>
+                            </Button>
                             <Button Style="{StaticResource SidebarButton}" Click="Settings_Click" ToolTip="Cofre, sessão, modo gamer, bloqueador, extensões e atualização">
                                 <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" Foreground="#70CEFF" Width="27" FontSize="15"/><TextBlock Text="Configurações"/></StackPanel>
+                            </Button>
+                            <TextBlock Text="SUPORTE" Foreground="#6E91B3" FontSize="9" FontWeight="Bold" Margin="8,17,0,8"/>
+                            <Button Style="{StaticResource SidebarButton}" Click="Help_Click" ToolTip="Guia das ferramentas, abas, perfis e atalhos do Neura Play">
+                                <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE897;" FontFamily="Segoe MDL2 Assets" Foreground="#70CEFF" Width="27" FontSize="15"/><TextBlock Text="Ajuda"/></StackPanel>
                             </Button>
                         </StackPanel>
                     </ScrollViewer>
@@ -179,7 +198,7 @@
                         <TextBlock x:Name="SiteAdBlockLabel" Text="Bloqueio neste site"/>
                         <TextBlock x:Name="SiteAdBlockDescription" Text="Bloqueio por site"/>
                     </StackPanel>
-                    <Border Grid.Row="1" Background="#0B1A29" BorderBrush="#1B3853" BorderThickness="1" CornerRadius="11" Padding="10" Margin="0,9,0,0">
+                    <Border x:Name="UpdatesCard" Grid.Row="1" Background="#0B1A29" BorderBrush="#1B3853" BorderThickness="1" CornerRadius="11" Padding="10" Margin="0,9,0,0">
                         <StackPanel>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Ellipse x:Name="UpdateStatusDot" Width="7" Height="7" Fill="#7F9BB5" Margin="0,0,7,0"/>
@@ -196,8 +215,10 @@
                 <Grid.RowDefinitions><RowDefinition Height="45"/><RowDefinition Height="53"/><RowDefinition Height="37"/><RowDefinition Height="3"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                 <Grid Grid.Row="0" Background="#0A1422">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <DockPanel LastChildFill="True" Margin="11,0,0,0"><TabControl x:Name="Tabs" SelectionChanged="Tabs_SelectionChanged" PreviewMouseLeftButtonDown="Tabs_PreviewMouseLeftButtonDown" PreviewMouseMove="Tabs_PreviewMouseMove" PreviewMouseLeftButtonUp="Tabs_PreviewMouseLeftButtonUp"/></DockPanel>
+                    <DockPanel LastChildFill="True" Margin="11,0,0,0"><TabControl x:Name="Tabs" SelectionChanged="Tabs_SelectionChanged" SizeChanged="Tabs_SizeChanged" PreviewMouseLeftButtonDown="Tabs_PreviewMouseLeftButtonDown" PreviewMouseMove="Tabs_PreviewMouseMove" PreviewMouseLeftButtonUp="Tabs_PreviewMouseLeftButtonUp"/></DockPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <Button x:Name="TabsScrollLeftButton" Style="{StaticResource ChromeButton}" Content="&#xE76B;" FontFamily="Segoe MDL2 Assets" FontSize="9" Padding="5,4" MinWidth="26" MinHeight="28" Click="TabsScrollLeft_Click" ToolTip="Ver abas anteriores"/>
+                        <Button x:Name="TabsScrollRightButton" Style="{StaticResource ChromeButton}" Content="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="9" Padding="5,4" MinWidth="26" MinHeight="28" Click="TabsScrollRight_Click" ToolTip="Ver mais abas"/>
                         <Button x:Name="ProfileButton" Style="{StaticResource ChromeButton}" Content="Padrão" FontSize="11" Padding="10,6" Margin="0,0,4,0" ToolTip="Perfis do Neura Play" Click="ProfileButton_Click"/>
                         <Button x:Name="WindowButton" Style="{StaticResource ChromeButton}" Content="&#xE8A7;" FontFamily="Segoe MDL2 Assets" FontSize="14" Padding="10,6" Margin="0,0,2,0" ToolTip="Abrir janela com um perfil" Click="WindowButton_Click"/>
                         <Button x:Name="NewTabButton" Style="{StaticResource ChromeButton}" Content="＋" FontSize="18" Padding="12,2" Margin="3,0,0,0" ToolTip="Nova aba (Ctrl+T)" Click="NewTab_Click"/>
@@ -223,9 +244,15 @@
                     <Button Grid.Column="8" Style="{StaticResource ChromeButton}" Content="&#xE80F;" FontFamily="Segoe MDL2 Assets" FontSize="15" ToolTip="Ir para o painel" Click="Home_Click"/>
                 </Grid>
                 <Border x:Name="FavoritesBarContainer" Grid.Row="2" Background="#091523" BorderBrush="#1A3047" BorderThickness="0,1,0,1">
-                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                        <StackPanel x:Name="FavoritesBar" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0"/>
-                    </ScrollViewer>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <Button x:Name="FavoritesScrollLeftButton" Style="{StaticResource ChromeButton}" Content="&#xE76B;" FontFamily="Segoe MDL2 Assets" FontSize="10" Padding="7,3" MinWidth="28" MinHeight="28" Click="FavoritesScrollLeft_Click" ToolTip="Rolar favoritos para a esquerda"/>
+                        <ScrollViewer x:Name="FavoritesScrollViewer" Grid.Column="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled" ScrollChanged="FavoritesScrollViewer_ScrollChanged" SizeChanged="FavoritesScrollViewer_SizeChanged">
+                            <StackPanel x:Name="FavoritesBar" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0"/>
+                        </ScrollViewer>
+                        <Button x:Name="FavoritesScrollRightButton" Grid.Column="2" Style="{StaticResource ChromeButton}" Content="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="10" Padding="7,3" MinWidth="28" MinHeight="28" Click="FavoritesScrollRight_Click" ToolTip="Rolar favoritos para a direita"/>
+                        <Button x:Name="FavoritesFolderButton" Grid.Column="3" Style="{StaticResource ChromeButton}" Content="Pastas ▾" FontSize="10" Padding="9,4" MinHeight="28" Click="FavoritesFolderButton_Click" ToolTip="Filtrar favoritos por pasta e criar pastas"/>
+                    </Grid>
                 </Border>
                 <ProgressBar x:Name="LoadProgress" Grid.Row="3" Minimum="0" Maximum="1" Height="2" Foreground="#57C7FF" Background="#0A1725" BorderThickness="0"/>
                 <Grid x:Name="BrowserSurface" Grid.Row="4" Background="#060D17"/>
@@ -233,11 +260,12 @@
         </Grid>
 
         <Border Grid.Row="2" Background="#091321" BorderBrush="#1A3047" BorderThickness="0,1,0,0">
-            <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="212"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBlock Text="NEURA PLAY  ·  NAVEGADOR" Foreground="#66839F" FontSize="9" FontWeight="Bold" VerticalAlignment="Center" Margin="14,0"/>
+            <Grid><Grid.ColumnDefinitions><ColumnDefinition x:Name="FooterSidebarColumn" Width="212"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="FooterBrandLabel" Text="NEURA PLAY  ·  NAVEGADOR" Foreground="#66839F" FontSize="9" FontWeight="Bold" VerticalAlignment="Center" Margin="14,0"/>
                 <TextBlock x:Name="StatusText" Grid.Column="1" Text="Pronto" Foreground="{StaticResource TextMuted}" FontSize="10" VerticalAlignment="Center" Margin="12,0"/>
                 <TextBlock Grid.Column="2" Text="HTML5  ·  WEBGL  ·  WASM" Foreground="#587087" FontSize="9" VerticalAlignment="Center" Margin="0,0,14,0"/>
             </Grid>
         </Border>
     </Grid>
 </Window>
+

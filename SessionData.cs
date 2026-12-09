@@ -20,6 +20,8 @@ internal sealed class SessionData
     public string SearchEngine { get; set; } = "Google";
     public List<SavedTab> Tabs { get; set; } = [];
     public List<FavoriteEntry> Favorites { get; set; } = [];
+    public List<string> FavoriteFolders { get; set; } = [];
+    public Dictionary<string, double> SiteZoomFactors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<VaultTombstone> DeletedFavorites { get; set; } = [];
     public List<HistoryEntry> History { get; set; } = [];
 }
@@ -35,6 +37,7 @@ internal sealed class FavoriteEntry
     public string Url { get; set; } = "";
     public string Title { get; set; } = "";
     public DateTime AddedAt { get; set; } = DateTime.Now;
+    public string Folder { get; set; } = "";
 }
 
 internal sealed class HistoryEntry
@@ -100,6 +103,8 @@ internal sealed class BrowserTab
     public required TabItem Item { get; set; }
     public required Grid Surface { get; init; }
     public required TextBlock TitleBlock { get; set; }
+    public Button? AudioButton { get; set; }
+    public Border? ProfileBadge { get; set; }
     public required MainWindow OwnerWindow { get; set; }
     public required BrowserProfile Profile { get; init; }
     public required BrowserProfileRuntime ProfileRuntime { get; init; }
@@ -111,6 +116,7 @@ internal sealed class BrowserTab
     public bool IsLoading { get; set; }
     public Task? LoadTask { get; set; }
     public int RecoveryAttempts { get; set; }
+    public DateTime LastSuccessfulNavigationUtc { get; set; }
     public string? LastInternalUrl { get; set; }
     public string? SettingsReturnUrl { get; set; }
     public string? SettingsMessageToken { get; set; }
@@ -126,9 +132,11 @@ internal sealed class BrowserTab
     public bool IsHistoryPage => Url == "about:neura-history";
     public bool IsFavoritesPage => Url == "about:neura-favorites";
     public bool IsSettingsPage => Url == "about:neura-settings";
+    public bool IsHelpPage => Url == "about:neura-help";
     public bool IsExtensionPage => ExtensionId is not null &&
         Uri.TryCreate(Url, UriKind.Absolute, out var extensionUri) &&
         extensionUri.Scheme.Equals("chrome-extension", StringComparison.OrdinalIgnoreCase) &&
         extensionUri.Host.Equals(ExtensionId, StringComparison.OrdinalIgnoreCase);
-    public bool IsInternalPage => IsStartPage || IsHistoryPage || IsFavoritesPage || IsSettingsPage;
+    public bool IsInternalPage => IsStartPage || IsHistoryPage || IsFavoritesPage || IsSettingsPage || IsHelpPage;
 }
+

@@ -6,7 +6,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>NeuraPlay-Setup</AssemblyName>
     <Product>Neura Play Setup</Product>
-    <Version>1.2.10</Version>
+    <Version>1.2.11</Version>
     <AssemblyVersion>$(Version).0</AssemblyVersion>
     <FileVersion>$(Version).0</FileVersion>
     <ApplicationIcon>..\Assets\NeuraPlay.ico</ApplicationIcon>
@@ -22,3 +22,4 @@
     <Error Text="NeuraPayloadZip must point to the prepared Neura Play payload ZIP." />
   </Target>
 </Project>
+
