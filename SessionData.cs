@@ -30,6 +30,7 @@ internal sealed class SavedTab
 {
     public string Url { get; set; } = "";
     public string Title { get; set; } = "Nova aba";
+    public string? FaviconPng { get; set; }
     public bool KeepActive { get; set; }
 }
 
@@ -104,6 +105,7 @@ internal sealed class BrowserTab
     public required TabItem Item { get; set; }
     public required Grid Surface { get; init; }
     public required TextBlock TitleBlock { get; set; }
+    public TabPageIcon PageIcon { get; } = new();
     public Button? AudioButton { get; set; }
     public Border? ProfileBadge { get; set; }
     public TextBlock? KeepActiveIndicator { get; set; }

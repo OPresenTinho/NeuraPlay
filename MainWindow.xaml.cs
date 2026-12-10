@@ -278,7 +278,7 @@ public partial class MainWindow : Window
                         activeProfileTabIndex = _tabs.Count + Math.Clamp(profileSession.ActiveTabIndex, 0, profileSession.Tabs.Count - 1);
                     foreach (var savedTab in profileSession.Tabs)
                     {
-                        CreateTab(NormalizeSessionUrl(savedTab.Url), savedTab.Title, select: false, profile: profile, runtime: runtime, keepActive: savedTab.KeepActive);
+                        CreateTab(NormalizeSessionUrl(savedTab.Url), savedTab.Title, select: false, profile: profile, runtime: runtime, keepActive: savedTab.KeepActive, faviconPng: savedTab.FaviconPng);
                         if (++restoredTabs % 16 == 0)
                             await Dispatcher.Yield(DispatcherPriority.Background);
                     }
@@ -318,7 +318,6 @@ public partial class MainWindow : Window
                 await EnsureTabLoadedAsync(activeTab);
                 foreach (var keepActiveTab in _tabs.Where(candidate => candidate.KeepActive && !ReferenceEquals(candidate, activeTab)).ToList())
                 {
-                    SyncBrowserSurfaceLayers(activeTab);
                     await EnsureTabLoadedAsync(keepActiveTab);
                     await Dispatcher.Yield(DispatcherPriority.Background);
                 }
@@ -839,7 +838,7 @@ public partial class MainWindow : Window
 
         if (!HasOtherWindowForProfile(profile.Id))
             foreach (var savedTab in session.Tabs)
-                CreateTab(NormalizeSessionUrl(savedTab.Url), savedTab.Title, select: false, profile: profile, runtime: _profileRuntime, keepActive: savedTab.KeepActive);
+                CreateTab(NormalizeSessionUrl(savedTab.Url), savedTab.Title, select: false, profile: profile, runtime: _profileRuntime, keepActive: savedTab.KeepActive, faviconPng: savedTab.FaviconPng);
         if (_tabs.Count == 0)
             CreateTab(StartPageUrl, "Nova aba", select: false, profile: profile, runtime: _profileRuntime);
 
@@ -862,7 +861,6 @@ public partial class MainWindow : Window
             await EnsureTabLoadedAsync(activeTab);
             foreach (var keepActiveTab in _tabs.Where(candidate => candidate.KeepActive && !ReferenceEquals(candidate, activeTab)).ToList())
             {
-                SyncBrowserSurfaceLayers(activeTab);
                 await EnsureTabLoadedAsync(keepActiveTab);
                 await Dispatcher.Yield(DispatcherPriority.Background);
             }
@@ -873,7 +871,7 @@ public partial class MainWindow : Window
         RequestSave();
     }
 
-    private BrowserTab CreateTab(string url, string title, bool select, bool isPrivate = false, BrowserProfile? profile = null, BrowserProfileRuntime? runtime = null, string? extensionId = null, bool keepActive = false)
+    private BrowserTab CreateTab(string url, string title, bool select, bool isPrivate = false, BrowserProfile? profile = null, BrowserProfileRuntime? runtime = null, string? extensionId = null, bool keepActive = false, string? faviconPng = null)
     {
         profile ??= _activeBrowserProfile;
         runtime ??= _profileRuntime ?? BrowserProfileRuntimeStore.GetOrCreate(profile.Id, new SessionData());
@@ -881,7 +879,6 @@ public partial class MainWindow : Window
         {
             Text = string.IsNullOrWhiteSpace(title) ? "Nova aba" : title,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = 150,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = Brushes.White
         };
@@ -900,8 +897,10 @@ public partial class MainWindow : Window
             KeepActive = keepActive && !isPrivate,
             ExtensionId = extensionId
         };
+        tab.PageIcon.SetPage(tab.Url);
+        if (!isPrivate && IsWebAddress(tab.Url)) tab.PageIcon.Restore(faviconPng);
         tab.Item = CreateTabItem(tab);
-        tab.Item.ToolTip = tab.Title;
+        tab.Item.ToolTip = GetTabToolTip(tab);
         _tabs.Add(tab);
         Tabs.Items.Add(tab.Item);
         if (select || Tabs.SelectedIndex < 0)
@@ -910,13 +909,17 @@ public partial class MainWindow : Window
         return tab;
     }
 
-    private TabItem CreateTabItem(BrowserTab tab)
+    private static string GetTabToolTip(BrowserTab tab) =>
+        $"{(tab.IsPrivate ? "Anônima" : tab.Profile.Name)} · {tab.Title}";
+
+    private static TabItem CreateTabItem(BrowserTab tab)
     {
         var closeButton = new Button
         {
             Content = "×",
-            Padding = new Thickness(4, 0, 4, 1),
-            Margin = new Thickness(6, 0, 0, 0),
+            Width = 20, Height = 22,
+            Padding = new Thickness(0),
+            Margin = new Thickness(2, 0, 0, 0),
             FontSize = 15,
             Background = Brushes.Transparent,
             Foreground = new SolidColorBrush(Color.FromRgb(157, 167, 180)),
@@ -925,7 +928,10 @@ public partial class MainWindow : Window
             ToolTip = "Fechar aba",
             Focusable = false
         };
-        var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var header = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(closeButton, Dock.Right);
+        header.Children.Add(closeButton);
+        header.Children.Add(tab.PageIcon);
         if (tab.IsPrivate)
             header.Children.Add(new TextBlock { Text = "◉", Foreground = new SolidColorBrush(Color.FromRgb(103, 198, 255)), FontSize = 12, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Guia anônima" });
         else
@@ -934,8 +940,10 @@ public partial class MainWindow : Window
             {
                 Background = GetProfileBrush(tab.Profile.Id),
                 CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(5, 2, 5, 2),
-                Margin = new Thickness(0, 0, 7, 0),
+                Padding = new Thickness(4, 2, 4, 2),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = tab.Profile.Name,
                 Child = new TextBlock
                 {
                     Text = tab.Profile.Name,
@@ -948,9 +956,9 @@ public partial class MainWindow : Window
                 }
             };
             tab.ProfileBadge = badge;
+            DockPanel.SetDock(badge, Dock.Right);
             header.Children.Add(badge);
         }
-        tab.TitleBlock.MaxWidth = tab.IsPrivate ? 125 : 105;
         tab.AudioButton = new Button
         {
             Content = "\uE767",
@@ -965,8 +973,7 @@ public partial class MainWindow : Window
             Focusable = false,
             Visibility = Visibility.Collapsed
         };
-        tab.AudioButton.Click += (_, _) => ToggleTabMute(tab);
-        header.Children.Add(tab.TitleBlock);
+        tab.AudioButton.Click += (_, _) => tab.OwnerWindow.ToggleTabMute(tab);
         tab.KeepActiveIndicator = new TextBlock
         {
             Text = "●",
@@ -977,9 +984,11 @@ public partial class MainWindow : Window
             Visibility = tab.KeepActive ? Visibility.Visible : Visibility.Collapsed,
             ToolTip = "Esta guia fica ativa em segundo plano"
         };
+        DockPanel.SetDock(tab.KeepActiveIndicator, Dock.Right);
+        DockPanel.SetDock(tab.AudioButton, Dock.Right);
         header.Children.Add(tab.KeepActiveIndicator);
         header.Children.Add(tab.AudioButton);
-        header.Children.Add(closeButton);
+        header.Children.Add(tab.TitleBlock);
 
         var item = new TabItem { Header = header, Tag = tab, MinWidth = 82, MaxWidth = 240, Width = 240 };
         var tabMenu = CreateNeuraMenu(item, PlacementMode.MousePoint);
@@ -990,12 +999,12 @@ public partial class MainWindow : Window
             IsChecked = tab.KeepActive,
             ToolTip = "Mantém esta página carregada em segundo plano; pode usar mais memória e bateria."
         };
-        keepActiveMenuItem.Click += async (_, _) => await SetTabKeepActiveAsync(tab, keepActiveMenuItem.IsChecked);
+        keepActiveMenuItem.Click += async (_, _) => await tab.OwnerWindow.SetTabKeepActiveAsync(tab, keepActiveMenuItem.IsChecked);
         tabMenu.Items.Add(keepActiveMenuItem);
         tabMenu.Items.Add(new Separator());
-        AddContextAction(tabMenu, "Fechar guia", () => CloseTab(tab));
+        AddContextAction(tabMenu, "Fechar guia", () => tab.OwnerWindow.CloseTab(tab));
         item.ContextMenu = tabMenu;
-        closeButton.Click += (_, _) => CloseTab(tab);
+        closeButton.Click += (_, _) => tab.OwnerWindow.CloseTab(tab);
         return item;
     }
 
@@ -1032,21 +1041,21 @@ public partial class MainWindow : Window
 
         var available = Tabs.ActualWidth > 0 ? Tabs.ActualWidth - 8 : 240;
         var progressiveWidth = Math.Max(82, 240 - ((_tabs.Count - 1) * 14));
-        var width = Math.Max(82, Math.Min(available / _tabs.Count, progressiveWidth));
+        var width = Math.Max(82, Math.Min(available / _tabs.Count - 5, progressiveWidth));
         foreach (var tab in _tabs)
         {
             tab.Item.Width = width;
             tab.Item.Padding = width < 130 ? new Thickness(5, 6, 5, 6) : new Thickness(9, 7, 9, 7);
             if (tab.ProfileBadge is not null)
             {
-                tab.ProfileBadge.MaxWidth = width < 145 ? 30 : 82;
-                if (tab.ProfileBadge.Child is TextBlock profileLabel)
-                    profileLabel.Text = width < 145 && tab.Profile.Name.Length > 1 ? tab.Profile.Name[..1] : tab.Profile.Name;
+                bool compact = width < 180;
+                tab.ProfileBadge.Width = compact ? 7 : double.NaN;
+                tab.ProfileBadge.Height = compact ? 7 : double.NaN;
+                tab.ProfileBadge.MaxWidth = 64;
+                tab.ProfileBadge.Padding = compact ? new Thickness(0) : new Thickness(4, 2, 4, 2);
+                tab.ProfileBadge.Child.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             }
-            var badgeSpace = tab.IsPrivate ? 0 : width < 145 ? 35 : 88;
-            var audioSpace = tab.AudioButton?.Visibility == Visibility.Visible ? 24 : 0;
-            tab.TitleBlock.MaxWidth = Math.Max(15, width - badgeSpace - audioSpace - 48);
-            tab.Item.ToolTip = tab.IsPrivate ? tab.Title : $"{tab.Profile.Name} · {tab.Title}";
+            tab.Item.ToolTip = GetTabToolTip(tab);
         }
         UpdateTabScrollButtons();
     }
@@ -1273,7 +1282,6 @@ public partial class MainWindow : Window
         }
 
         tab.OwnerWindow = target;
-        tab.Item = target.CreateTabItem(tab);
         target._tabs.Add(tab);
         target.Tabs.Items.Add(tab.Item);
         target.Tabs.SelectedItem = tab.Item;
@@ -1308,7 +1316,7 @@ public partial class MainWindow : Window
 
         if (!tab.IsPrivate && !tab.IsExtensionPage && (IsWebAddress(tab.Url) || tab.IsInternalPage))
         {
-            _closedTabs.Insert(0, new ClosedTabSnapshot(tab.Url, tab.Title, tab.Profile, tab.ProfileRuntime, tab.KeepActive));
+            _closedTabs.Insert(0, new ClosedTabSnapshot(tab.Url, tab.Title, tab.Profile, tab.ProfileRuntime, tab.KeepActive, tab.PageIcon.SavedPngFor(tab.Url)));
             if (_closedTabs.Count > 20)
                 _closedTabs.RemoveAt(_closedTabs.Count - 1);
             if (_reopenClosedMenuItem is not null)
@@ -1329,7 +1337,7 @@ public partial class MainWindow : Window
             Tabs.SelectedIndex = Math.Clamp(index - 1, 0, _tabs.Count - 1);
         }
         if (Tabs.SelectedItem is TabItem selectedItem && selectedItem.Tag is BrowserTab activeTab)
-            SyncBrowserSurfaceLayers(activeTab);
+            ApplyTabMemoryTargets(activeTab);
         RequestSave();
         if (tab.IsPrivate && !_tabs.Any(item => item.IsPrivate))
             _ = EndPrivateSessionAsync(tab);
@@ -1351,7 +1359,9 @@ public partial class MainWindow : Window
 
     private void ShowTab(BrowserTab tab)
     {
-        SyncBrowserSurfaceLayers(tab);
+        BrowserSurface.Children.Clear();
+        BrowserSurface.Children.Add(tab.Surface);
+        ApplyTabMemoryTargets(tab);
         UpdateAddressBar(tab);
         var displayTitle = tab.IsHistoryPage ? "Histórico" : tab.IsFavoritesPage ? "Favoritos" : tab.IsSettingsPage ? "Configurações" : tab.IsHelpPage ? "Ajuda" : tab.IsStartPage ? "Painel Neura Play" : tab.Title;
         var modePrefix = tab.IsPrivate ? "Anônima · " : "";
@@ -1362,34 +1372,26 @@ public partial class MainWindow : Window
         UpdateSiteAdBlockButton();
     }
 
-    private void SyncBrowserSurfaceLayers(BrowserTab activeTab)
+    private static void SetTabMemoryTarget(BrowserTab tab, CoreWebView2MemoryUsageTargetLevel target)
     {
-        var visibleSurfaces = _tabs
-            .Where(candidate => !candidate.IsClosed && (ReferenceEquals(candidate, activeTab) || candidate.KeepActive))
-            .Select(candidate => candidate.Surface)
-            .ToHashSet();
-
-        foreach (var child in BrowserSurface.Children.Cast<UIElement>().ToList())
-            if (child is not Grid surface || !visibleSurfaces.Contains(surface))
-                BrowserSurface.Children.Remove(child);
-
-        foreach (var candidate in _tabs.Where(candidate => visibleSurfaces.Contains(candidate.Surface)))
+        if (tab.WebView?.CoreWebView2 is not { } core)
+            return;
+        try
         {
-            if (!BrowserSurface.Children.Contains(candidate.Surface))
-                BrowserSurface.Children.Add(candidate.Surface);
-            var isActive = ReferenceEquals(candidate, activeTab);
-            // Keep opted-in WebViews visible to the WebView2 controller. The active
-            // surface is layered above them, so background pages stay out of sight
-            // without being collapsed or made transparent to the rendering host.
-            candidate.Surface.Opacity = 1;
-            candidate.Surface.IsHitTestVisible = isActive;
-            Panel.SetZIndex(candidate.Surface, isActive ? 100 : 0);
-            if (candidate.KeepActive && candidate.WebView?.CoreWebView2 is { IsSuspended: true } core)
-            {
-                try { core.Resume(); }
-                catch (InvalidOperationException) { }
-                catch (System.Runtime.InteropServices.COMException) { }
-            }
+            core.MemoryUsageTargetLevel = target;
+        }
+        catch (InvalidOperationException) { }
+        catch (System.Runtime.InteropServices.COMException) { }
+    }
+
+    private void ApplyTabMemoryTargets(BrowserTab activeTab)
+    {
+        foreach (var candidate in _tabs)
+        {
+            var keepNormalMemory = ReferenceEquals(candidate, activeTab) || candidate.KeepActive;
+            SetTabMemoryTarget(candidate, keepNormalMemory
+                ? CoreWebView2MemoryUsageTargetLevel.Normal
+                : CoreWebView2MemoryUsageTargetLevel.Low);
         }
     }
 
@@ -1405,12 +1407,12 @@ public partial class MainWindow : Window
             menuItem.IsChecked = keepActive;
 
         var activeTab = (Tabs.SelectedItem as TabItem)?.Tag as BrowserTab ?? tab;
-        SyncBrowserSurfaceLayers(activeTab);
+        ApplyTabMemoryTargets(activeTab);
         if (keepActive)
         {
             StatusText.Text = "Guia marcada para continuar ativa em segundo plano";
             await EnsureTabLoadedAsync(tab);
-            SyncBrowserSurfaceLayers(activeTab);
+            ApplyTabMemoryTargets(activeTab);
         }
         else if (!ReferenceEquals(tab, activeTab))
             StatusText.Text = "A guia pode ser otimizada enquanto estiver em segundo plano";
@@ -1439,11 +1441,6 @@ public partial class MainWindow : Window
         tab.WebView = view;
         tab.Surface.Children.Clear();
         tab.Surface.Children.Add(view);
-        if (tab.KeepActive)
-        {
-            var activeTab = (Tabs.SelectedItem as TabItem)?.Tag as BrowserTab ?? tab;
-            SyncBrowserSurfaceLayers(activeTab);
-        }
         try
         {
             var useSharedGoogleProfile = ShouldUseSharedGoogleProfile(tab, tab.Url);
@@ -1478,6 +1475,10 @@ public partial class MainWindow : Window
                 view.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
                 view.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
             }
+            var selectedTab = (Tabs.SelectedItem as TabItem)?.Tag as BrowserTab;
+            SetTabMemoryTarget(tab, ReferenceEquals(selectedTab, tab) || tab.KeepActive
+                ? CoreWebView2MemoryUsageTargetLevel.Normal
+                : CoreWebView2MemoryUsageTargetLevel.Low);
             // WebView2 requires WebResourceRequested filters/handlers to be attached after
             // assigning a CoreWebView2 as NewWindow. The popup handler configures them afterward.
             if (!tab.IsPopupTargetPending && !tab.IsExtensionPage)
@@ -1485,10 +1486,15 @@ public partial class MainWindow : Window
             if (tab.IsClosed)
                 return;
             view.CoreWebView2.DocumentTitleChanged += (_, _) => tab.OwnerWindow.UpdateTabTitle(tab, view.CoreWebView2.DocumentTitle);
+            view.CoreWebView2.FaviconChanged += async (_, _) =>
+            {
+                await tab.PageIcon.RefreshAsync(tab, view);
+                if (!tab.IsClosed && !tab.IsPrivate) tab.OwnerWindow.RequestSave();
+            };
             view.CoreWebView2.IsDocumentPlayingAudioChanged += (_, _) => tab.OwnerWindow.UpdateTabAudio(tab);
             view.CoreWebView2.IsMutedChanged += (_, _) => tab.OwnerWindow.UpdateTabAudio(tab);
             view.CoreWebView2.DownloadStarting += (_, args) => tab.OwnerWindow.OnDownloadStarting(tab, args);
-            view.CoreWebView2.SourceChanged += (_, _) => tab.OwnerWindow.OnSourceChanged(tab, view.CoreWebView2.Source);
+            view.CoreWebView2.SourceChanged += (_, args) => tab.OwnerWindow.OnSourceChanged(tab, view.CoreWebView2.Source, args.IsNewDocument);
             view.CoreWebView2.NavigationStarting += (_, args) => tab.OwnerWindow.OnNavigationStarting(tab, args);
             view.CoreWebView2.NavigationCompleted += (_, args) => tab.OwnerWindow.OnNavigationCompleted(tab, args);
             view.CoreWebView2.WebMessageReceived += (_, args) => tab.OwnerWindow.OnWebMessageReceived(tab, args);
@@ -1969,6 +1975,7 @@ public partial class MainWindow : Window
             else
             {
                 tab.LastSuccessfulNavigationUtc = DateTime.UtcNow;
+                if (tab.WebView is { } view) _ = tab.PageIcon.RefreshAsync(tab, view);
                 ApplySiteZoom(tab);
                 UpdateTabAudio(tab);
                 if (!tab.IsExtensionPage)
@@ -1999,7 +2006,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnSourceChanged(BrowserTab tab, string source)
+    private void OnSourceChanged(BrowserTab tab, string source, bool isNewDocument)
     {
         if (tab.IsClosed)
             return;
@@ -2016,6 +2023,7 @@ public partial class MainWindow : Window
             }
             else if (source.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase) && tab.LastInternalUrl is not null)
                 tab.Url = tab.LastInternalUrl;
+            tab.PageIcon.SetPage(tab.Url, sameDocument: !isNewDocument);
             UpdateAddressBar(tab);
             UpdateFavoriteButton(tab);
             UpdatePasswordFillButton();
@@ -2422,7 +2430,7 @@ public partial class MainWindow : Window
             return;
         tab.Title = title;
         tab.TitleBlock.Text = title;
-        tab.Item.ToolTip = title;
+        tab.Item.ToolTip = GetTabToolTip(tab);
         if (ReferenceEquals(Tabs.SelectedItem, tab.Item))
         {
             var modePrefix = tab.IsPrivate ? "Anônima · " : "";
@@ -2456,7 +2464,7 @@ public partial class MainWindow : Window
         _closedTabs.RemoveAt(0);
         if (_reopenClosedMenuItem is not null)
             _reopenClosedMenuItem.IsEnabled = _closedTabs.Count > 0;
-        CreateTab(NormalizeSessionUrl(closed.Url), closed.Title, select: true, profile: closed.Profile, runtime: closed.Runtime, keepActive: closed.KeepActive);
+        CreateTab(NormalizeSessionUrl(closed.Url), closed.Title, select: true, profile: closed.Profile, runtime: closed.Runtime, keepActive: closed.KeepActive, faviconPng: closed.FaviconPng);
         StatusText.Text = $"Aba reaberta: {closed.Title}";
     }
 
@@ -4893,7 +4901,7 @@ public partial class MainWindow : Window
         public CoreWebView2BrowserExtension? Extension { get; set; }
     }
 
-    private sealed record ClosedTabSnapshot(string Url, string Title, BrowserProfile Profile, BrowserProfileRuntime Runtime, bool KeepActive);
+    private sealed record ClosedTabSnapshot(string Url, string Title, BrowserProfile Profile, BrowserProfileRuntime Runtime, bool KeepActive, string? FaviconPng);
 
     private sealed class DownloadEntry
     {
@@ -5085,6 +5093,7 @@ public partial class MainWindow : Window
                 {
                     Url = tab.IsStartPage || tab.IsExtensionPage ? "" : tab.Url,
                     Title = tab.IsExtensionPage ? "Nova aba" : tab.Title,
+                    FaviconPng = IsWebAddress(tab.Url) ? tab.PageIcon.SavedPngFor(tab.Url) : null,
                     KeepActive = tab.KeepActive
                 }).ToList();
                 var selectedTab = windows.Select(window => (window.Tabs.SelectedItem as TabItem)?.Tag as BrowserTab)

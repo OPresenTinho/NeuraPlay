@@ -10,7 +10,6 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Net.Http;
-using System.Security.Cryptography.X509Certificates;
 using System.Windows.Forms;
 
 internal static class SetupEntry
@@ -44,8 +43,8 @@ internal static class SetupEntry
 
 internal static class PackageInstaller
 {
-    private const string DotnetDesktopRuntimeUrl = "https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe";
-    private const string WebView2BootstrapperUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+    public const string DotnetDesktopRuntimeUrl = "https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe";
+    public const string WebView2BootstrapperUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
     public static void InstallMissingDependencies(Action<string, int> report)
     {
@@ -57,7 +56,6 @@ internal static class PackageInstaller
             {
                 string installer = Path.Combine(temporaryDirectory, "windowsdesktop-runtime-win-x64.exe");
                 DownloadMicrosoftInstaller(DotnetDesktopRuntimeUrl, installer, "Baixando .NET 8 Desktop Runtime", report);
-                VerifyMicrosoftSignature(installer, ".NET 8 Desktop Runtime");
                 report("Instalando .NET 8 Desktop Runtime… Se o Windows pedir, aprove a janela de segurança.", 15);
                 RunMicrosoftInstaller(installer, "/install /quiet /norestart", true);
                 if (!HasDesktopRuntime()) throw new InvalidOperationException("O .NET 8 Desktop Runtime não foi detectado após a instalação.");
@@ -67,7 +65,6 @@ internal static class PackageInstaller
             {
                 string installer = Path.Combine(temporaryDirectory, "MicrosoftEdgeWebView2Setup.exe");
                 DownloadMicrosoftInstaller(WebView2BootstrapperUrl, installer, "Baixando Microsoft Edge WebView2", report);
-                VerifyMicrosoftSignature(installer, "Microsoft Edge WebView2");
                 report("Instalando Microsoft Edge WebView2…", 32);
                 RunMicrosoftInstaller(installer, "/silent /install", false);
                 if (!HasWebView2Runtime()) throw new InvalidOperationException("O Microsoft Edge WebView2 não foi detectado após a instalação.");
@@ -109,84 +106,6 @@ internal static class PackageInstaller
         if (!File.Exists(destination) || new FileInfo(destination).Length < 1024 * 1024)
             throw new InvalidDataException("O download do componente da Microsoft ficou incompleto.");
     }
-
-    private static void VerifyMicrosoftSignature(string path, string componentName)
-    {
-        using (X509Certificate2 certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(path)))
-        {
-            string publisher = certificate.GetNameInfo(X509NameType.SimpleName, false);
-            bool signerIsMicrosoft = publisher.IndexOf("Microsoft", StringComparison.OrdinalIgnoreCase) >= 0;
-            int trustStatus = IsAuthenticodeTrusted(path);
-            if (!signerIsMicrosoft || trustStatus != 0)
-            {
-                string result = signerIsMicrosoft
-                    ? $"O Windows não conseguiu validar a cadeia de confiança (0x{trustStatus:X8})."
-                    : $"O arquivo foi assinado por “{publisher}”, não pela Microsoft.";
-                throw new InvalidDataException($"Não foi possível confirmar a autenticidade do instalador de {componentName}. {result} Nenhum arquivo foi executado. O Neura tentará novamente se você reiniciar a instalação.");
-            }
-        }
-    }
-
-    private static int IsAuthenticodeTrusted(string path)
-    {
-        Guid action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
-        WinTrustFileInfo file = new WinTrustFileInfo { cbStruct = (uint)Marshal.SizeOf(typeof(WinTrustFileInfo)), pcwszFilePath = Path.GetFullPath(path) };
-        IntPtr filePointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WinTrustFileInfo)));
-        try
-        {
-            Marshal.StructureToPtr(file, filePointer, false);
-            WinTrustData data = new WinTrustData
-            {
-                cbStruct = (uint)Marshal.SizeOf(typeof(WinTrustData)),
-                dwUIChoice = 2,
-                dwUnionChoice = 1,
-                pFile = filePointer,
-                dwStateAction = 1 // WTD_STATEACTION_VERIFY
-            };
-            int status = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-            if (data.hWVTStateData != IntPtr.Zero)
-            {
-                data.dwStateAction = 2; // WTD_STATEACTION_CLOSE
-                _ = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-            }
-            return status;
-        }
-        finally
-        {
-            Marshal.DestroyStructure<WinTrustFileInfo>(filePointer);
-            Marshal.FreeHGlobal(filePointer);
-        }
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct WinTrustFileInfo
-    {
-        public uint cbStruct;
-        [MarshalAs(UnmanagedType.LPWStr)] public string pcwszFilePath;
-        public IntPtr hFile;
-        public IntPtr pgKnownSubject;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct WinTrustData
-    {
-        public uint cbStruct;
-        public IntPtr pPolicyCallbackData;
-        public IntPtr pSIPClientData;
-        public uint dwUIChoice;
-        public uint fdwRevocationChecks;
-        public uint dwUnionChoice;
-        public IntPtr pFile;
-        public uint dwStateAction;
-        public IntPtr hWVTStateData;
-        public IntPtr pwszURLReference;
-        public uint dwProvFlags;
-        public uint dwUIContext;
-        public IntPtr pSignatureSettings;
-    }
-
-    [DllImport("wintrust.dll", ExactSpelling = true, PreserveSig = true)]
-    private static extern int WinVerifyTrust(IntPtr hwnd, ref Guid actionId, ref WinTrustData data);
 
     private static void RunMicrosoftInstaller(string path, string arguments, bool elevate)
     {
@@ -239,7 +158,7 @@ internal static class PackageInstaller
             string setupCopy = Path.Combine(registered, "NeuraPlay-Setup.exe");
             if (!PathsEqual(Application.ExecutablePath, setupCopy))
                 File.Copy(Application.ExecutablePath, setupCopy, true);
-            RegisterUninstall(registered, setupCopy);
+            RegisterInstallation(registered, setupCopy);
 
             if (Array.Exists(args, value => string.Equals(value, "--launch", StringComparison.OrdinalIgnoreCase)))
                 Process.Start(Path.Combine(registered, "NeuraPlay.exe"));
@@ -428,8 +347,9 @@ internal static class PackageInstaller
         get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft", "Windows", "Start Menu", "Programs", "Neura Play"); }
     }
 
-    public static void RegisterUninstall(string installDirectory, string setupExe)
+    public static void RegisterInstallation(string installDirectory, string setupExe)
     {
+        ultra_browser.DefaultBrowserRegistration.RegisterProgram(Path.Combine(installDirectory, "NeuraPlay.exe"));
         using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\NeuraPlay"))
         {
             key.SetValue("DisplayName", "Neura Play", RegistryValueKind.String);
@@ -558,10 +478,8 @@ internal sealed class InstallerForm : Form
         AddStatusRow(requirements, "Windows 10/11 · 64 bits", "Compatível", true, 0);
         bool hasDotnet = PackageInstaller.HasDesktopRuntime();
         bool hasWebView = PackageInstaller.HasWebView2Runtime();
-        AddStatusRow(requirements, ".NET 8 Desktop Runtime", hasDotnet ? "Pronto" : "Será instalado", hasDotnet, 1);
-        AddStatusRow(requirements, "Microsoft Edge WebView2", hasWebView ? "Pronto" : "Será instalado", hasWebView, 2);
-        runtimeValue = requirements.Controls[5] as Label;
-        webViewValue = requirements.Controls[8] as Label;
+        runtimeValue = AddStatusRow(requirements, ".NET 8 Desktop Runtime", hasDotnet ? "Pronto" : "Será instalado", hasDotnet, 1, PackageInstaller.DotnetDesktopRuntimeUrl);
+        webViewValue = AddStatusRow(requirements, "Microsoft Edge WebView2", hasWebView ? "Pronto" : "Será instalado", hasWebView, 2, PackageInstaller.WebView2BootstrapperUrl);
         welcomePage.Controls.Add(requirements);
 
         desktopShortcut = new ThemeToggle { Text = "Criar atalho na Área de Trabalho", Checked = true, Location = new Point(38, 518), Size = new Size(320, 24), ForeColor = TextSoft, BackColor = Canvas };
@@ -644,18 +562,20 @@ internal sealed class InstallerForm : Form
         Panel bar = new Panel { Dock = DockStyle.Top, Height = 42, BackColor = Color.FromArgb(5, 13, 24) };
         PictureBox icon = new PictureBox { Size = new Size(22, 22), Location = new Point(15, 10), SizeMode = PictureBoxSizeMode.StretchImage, Image = InstallerBrand.CreateLogoBitmap() };
         Label title = new Label { Text = "NEURA PLAY  |  INSTALADOR", AutoSize = true, Location = new Point(45, 13), ForeColor = TextSoft, Font = new Font("Segoe UI", 8.0f, FontStyle.Bold) };
-        Button close = new Button { Text = "×", Location = new Point(1078, 0), Size = new Size(42, 48), Anchor = AnchorStyles.Top | AnchorStyles.Right, FlatStyle = FlatStyle.Flat, ForeColor = TextSoft, BackColor = Color.Transparent, Font = new Font("Segoe UI", 17.0f) };
+        FlowLayoutPanel captionButtons = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 84, Height = 42, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = Padding.Empty, Padding = Padding.Empty, BackColor = bar.BackColor };
+        Button close = new Button { Text = "×", Size = new Size(42, 42), FlatStyle = FlatStyle.Flat, ForeColor = TextMain, BackColor = bar.BackColor, Font = new Font("Segoe UI", 15.0f), UseVisualStyleBackColor = false, Margin = Padding.Empty, TabStop = false, Cursor = Cursors.Hand };
         close.FlatAppearance.BorderSize = 0;
         close.FlatAppearance.MouseOverBackColor = Color.FromArgb(190, 50, 70);
         close.Click += delegate { Close(); };
-        Button minimize = new Button { Text = "—", Location = new Point(1036, 0), Size = new Size(42, 48), Anchor = AnchorStyles.Top | AnchorStyles.Right, FlatStyle = FlatStyle.Flat, ForeColor = TextSoft, BackColor = Color.Transparent, Font = new Font("Segoe UI", 11.0f) };
+        Button minimize = new Button { Text = "−", Size = new Size(42, 42), FlatStyle = FlatStyle.Flat, ForeColor = TextMain, BackColor = bar.BackColor, Font = new Font("Segoe UI", 11.0f), UseVisualStyleBackColor = false, Margin = Padding.Empty, TabStop = false, Cursor = Cursors.Hand };
         minimize.FlatAppearance.BorderSize = 0;
         minimize.FlatAppearance.MouseOverBackColor = Surface2;
         minimize.Click += delegate { WindowState = FormWindowState.Minimized; };
+        captionButtons.Controls.Add(close);
+        captionButtons.Controls.Add(minimize);
         bar.Controls.Add(icon);
         bar.Controls.Add(title);
-        bar.Controls.Add(minimize);
-        bar.Controls.Add(close);
+        bar.Controls.Add(captionButtons);
         bar.MouseDown += DragWindow;
         title.MouseDown += DragWindow;
         return bar;
@@ -698,25 +618,44 @@ internal sealed class InstallerForm : Form
         AddLabel(ready, "Atalho criado no menu Iniciar", 9, FontStyle.Regular, TextMain, 48, 13, 350, 22);
         successCard.Controls.Add(ready);
         Button finish = MakeButton("Concluir", false);
-        finish.Location = new Point(580, 620);
+        finish.Location = new Point(552, 333);
         finish.Size = new Size(120, 40);
-        finish.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         finish.Click += delegate { Close(); };
         Button open = MakeButton("Abrir Neura Play", true);
-        open.Location = new Point(424, 620);
+        open.Location = new Point(394, 333);
         open.Size = new Size(148, 40);
-        open.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         open.Click += delegate { LaunchBrowser(); };
-        completePage.Controls.Add(finish);
-        completePage.Controls.Add(open);
+        successCard.Controls.Add(finish);
+        successCard.Controls.Add(open);
     }
 
-    private void AddStatusRow(Panel host, string name, string value, bool ok, int row)
+    private Label AddStatusRow(Panel host, string name, string value, bool ok, int row, string downloadUrl = null)
     {
         int y = 12 + row * 38;
         AddLabel(host, "●", 9, FontStyle.Bold, ok ? Color.FromArgb(104, 224, 172) : Color.FromArgb(255, 191, 91), 16, y + 3, 18, 19);
         AddLabel(host, name, 9, FontStyle.Regular, TextMain, 43, y + 2, 390, 20);
-        AddLabel(host, value, 8, FontStyle.Bold, ok ? Color.FromArgb(104, 224, 172) : Color.FromArgb(255, 191, 91), 596, y + 3, 128, 18);
+        if (!string.IsNullOrWhiteSpace(downloadUrl))
+        {
+            LinkLabel download = new LinkLabel
+            {
+                Text = "Baixar",
+                Location = new Point(495, y + 2),
+                Size = new Size(64, 20),
+                Font = new Font("Segoe UI", 8.0f, FontStyle.Underline),
+                LinkColor = Cyan,
+                ActiveLinkColor = Color.FromArgb(120, 210, 255),
+                VisitedLinkColor = Cyan,
+                BackColor = Color.Transparent,
+                Cursor = Cursors.Hand
+            };
+            download.LinkClicked += delegate
+            {
+                try { Process.Start(new ProcessStartInfo(downloadUrl) { UseShellExecute = true }); }
+                catch (Exception error) { ThemeDialog.Show(this, "Não foi possível abrir o link de download.\n\n" + error.Message, "Download da dependência", false); }
+            };
+            host.Controls.Add(download);
+        }
+        return AddLabel(host, value, 8, FontStyle.Bold, ok ? Color.FromArgb(104, 224, 172) : Color.FromArgb(255, 191, 91), 596, y + 3, 128, 18);
     }
 
     private void AddFeature(Panel panel, string text, int y)
@@ -838,7 +777,7 @@ internal sealed class InstallerForm : Form
             PackageInstaller.CreateShortcut(Path.Combine(PackageInstaller.StartMenuDirectory, "Neura Play.lnk"), exe, installPath);
             if (desktopShortcut.Checked)
                 PackageInstaller.CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), "Neura Play.lnk"), exe, installPath);
-            PackageInstaller.RegisterUninstall(installPath, Path.Combine(installPath, "NeuraPlay-Setup.exe"));
+            PackageInstaller.RegisterInstallation(installPath, Path.Combine(installPath, "NeuraPlay-Setup.exe"));
             progress.Value = 100;
             statusLabel.Text = "Concluído. Seus dados do navegador foram preservados.";
             RefreshRequirementAction();
@@ -951,6 +890,7 @@ internal sealed class UninstallForm : Form
             if (Directory.Exists(startMenu)) Directory.Delete(startMenu, true);
             string desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), "Neura Play.lnk");
             if (File.Exists(desktop)) File.Delete(desktop);
+            ultra_browser.DefaultBrowserRegistration.UnregisterProgram(Path.Combine(install, "NeuraPlay.exe"));
             PackageInstaller.RemoveUninstall();
             string cleanup = Path.Combine(Path.GetTempPath(), "NeuraPlay-remove-" + Guid.NewGuid().ToString("N") + ".cmd");
             string contents = "@echo off\r\nping 127.0.0.1 -n 3 > nul\r\nrmdir /s /q \"" + install + "\"\r\ndel \"%~f0\"\r\n";

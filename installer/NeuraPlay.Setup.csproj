@@ -6,7 +6,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>NeuraPlay-Setup</AssemblyName>
     <Product>Neura Play Setup</Product>
-    <Version>1.2.13</Version>
+    <Version>1.2.14</Version>
     <AssemblyVersion>$(Version).0</AssemblyVersion>
     <FileVersion>$(Version).0</FileVersion>
     <ApplicationIcon>..\Assets\NeuraPlay.ico</ApplicationIcon>
@@ -15,6 +15,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\DefaultBrowserRegistration.cs" Link="DefaultBrowserRegistration.cs" />
     <EmbeddedResource Include="$(NeuraPayloadZip)" Condition="Exists('$(NeuraPayloadZip)')" LogicalName="NeuraPlayPayload" />
     <EmbeddedResource Include="..\Assets\NeuraPlay-preview.png" LogicalName="NeuraPlayLogoPng" />
   </ItemGroup>
